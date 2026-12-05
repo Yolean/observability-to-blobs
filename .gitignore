@@ -20,3 +20,6 @@ images/fluentbit/plugins/cri_scrape/cri_scrape
 images/fluentbit/plugins/k8s_objects/k8s_objects
 tools/rules-manifest/rules-manifest
 tools/y-obs/y-obs
+
+# turbo run summaries (turbo run <task> --summarize)
+.turbo/

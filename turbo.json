@@ -1,0 +1,61 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  // Run as `turbo run <task>`; checks, compile and e2e.
+  //
+  // None of the tasks is cached: the Go toolchain, the host's tools and the cluster are not
+  // inputs that turbo hashes, and a cache hit after a toolchain bump would report a pass
+  // without running anything.
+  "globalPassThroughEnv": [
+    // Go and the tools around it find their state through these
+    "GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB",
+    "GOPRIVATE", "GONOSUMDB", "TMPDIR",
+    // where test.sh finds the API server binaries of tools/y-obs's tests, else it downloads them
+    "KUBEBUILDER_ASSETS"
+  ],
+  "tasks": {
+    // ./test.sh checks needs go, kubectl, shellcheck, duckdb, jq and python3; CI runs it as
+    // part of ./test.sh
+    "checks": {
+      "cache": false,
+      "outputs": []
+    },
+    // tools/y-obs/release.sh, as the release workflow runs it: y-obs for this host's
+    // platform with the DuckDB httpfs extension embedded, target/dist/obs-<os>-<arch> and
+    // its .sha256
+    "build": {
+      "cache": false,
+      // VERSION: the version the binary reports (main.version), as the release workflow sets
+      // it from the tag; unset or empty, release.sh's default dev
+      "env": ["VERSION"],
+      "outputs": ["target/dist/**"]
+    },
+    // ./test.sh itest provisions its own y-cluster from itest/cluster/{qemu,docker} and
+    // leaves it running (the header of test.sh)
+    "e2e": {
+      "cache": false,
+      // what test.sh tests instead of what it builds
+      "env": ["SKIP_BUILD", "IMAGE_REF", "HOST_TARBALL"],
+      "passThroughEnv": [
+        // another cluster config and this host's ends of the port-forwards (test.sh's Env)
+        "CLUSTER_CONFIG", "CONTEXT", "S3_PORT", "BUILDKIT_PORT", "LOGS_PORT", "PUT_LOGS_PORT",
+        "SERVE_LOGS_PORT", "LOCAL_PORT",
+        // the image builder and its extra flags
+        "IMAGE_BUILDER", "IMAGE_BUILD_ARGS", "HOST_BUILD_ARGS", "BUILD_CACHE_VOLUME",
+        "BUILD_SRC_VOLUME",
+        // the daemon or BuildKit the builds reach, plain or the y-cluster dockerhost guest:
+        // without DOCKER_TLS_VERIFY and DOCKER_CERT_PATH docker fails against a TLS daemon
+        "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG",
+        "BUILDKIT_HOST", "BUILDKIT_TLS_DIR",
+        // where y-cluster keeps its cache, config and state, and its own overrides
+        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+        "Y_CLUSTER_*"
+      ],
+      // the images, the host tarball, the compactor's binaries, the y-obs it runs, and the
+      // itest's state
+      "outputs": [
+        "target/images/**", "target/host/**", "target/compactor/**", "target/bin/**",
+        "target/itest/**"
+      ]
+    }
+  }
+}
