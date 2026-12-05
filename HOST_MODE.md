@@ -337,7 +337,8 @@ proxy to its own versitygw bucket. What the storage enforces (Object Lock, reten
 do what) is the storage's responsibility and not tested here; the itest verifies that the agent
 writes in a way that makes those guarantees possible. `itest/host/run.sh` runs after the node
 agent's assertions in `./test.sh` (qemu backend only, the docker node has no systemd) and alone
-with `./test.sh host`.
+with `./test.sh host`, against a cluster that `./test.sh up` or `KEEP_CLUSTER=1 ./test.sh` left
+running.
 
 The gateway is a second versitygw (`itest/host/`) with an IAM directory and an access log; the
 agent's key is a user allowed `s3:PutObject` under `host1/` by a bucket policy, and the phase first

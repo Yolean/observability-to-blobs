@@ -10,8 +10,9 @@
 #                        compactor and the sample workloads, print how to
 #                        look around; no checks, no assertions, nothing purged.
 #   ./test.sh host       only the host phase (HOST_MODE.md) against the running
-#                        qemu cluster: itest/host/phase.sh. It also runs at
-#                        the end of the full run, on the qemu backend.
+#                        qemu cluster (from up, or a run with KEEP_CLUSTER=1):
+#                        itest/host/phase.sh. It also runs at the end of the
+#                        full run, on the qemu backend.
 #
 # Env:
 #   SKIP_BUILD=1         reuse target/images/node-agent.tar and
@@ -37,6 +38,8 @@
 #   KUBEBUILDER_ASSETS   etcd, kube-apiserver and kubectl at ENVTEST_K8S for
 #                        tools/y-obs's tests (default: setup-envtest
 #                        downloads them; the itest's are the cluster's release)
+#   KEEP_CLUSTER=1       leave the cluster running after an itest that
+#                        provisioned it (the default is to tear it down)
 #   IMAGE_BUILDER        docker (default when docker is installed), buildkit
 #                        (buildctl against BUILDKIT_HOST, the default when it is
 #                        set; with BUILDKIT_TLS_DIR when that is set too, as
@@ -44,7 +47,11 @@
 #                        against a rootless BuildKit pod in the itest cluster,
 #                        default without docker: no daemon on the host at all)
 #
-# The cluster is left running; y-cluster teardown -c <config dir> removes it.
+# A run that provisions its cluster tears it down when it exits, passed or
+# failed, unless KEEP_CLUSTER=1. A cluster that was already running (an
+# earlier `up`, or KEEP_CLUSTER=1) is reused and left running, and `up` always
+# leaves its cluster; y-cluster teardown -c <config dir> removes it, and a
+# provision that failed partway, which is left as it is.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -82,12 +89,18 @@ INIT=""
 AT_PID=""
 # the port-forwards to the logs API (logs_forward below)
 LOGS_PF_PIDS=()
+# the cluster this run provisioned, torn down on exit (KEEP_CLUSTER above)
+TEARDOWN=""
 cleanup() {
   [ -z "$BUILDKIT_PF" ] || kill "$BUILDKIT_PF" 2>/dev/null || true
   [ -z "$AT_PID" ] || kill "$AT_PID" 2>/dev/null || true
   [ ${#LOGS_PF_PIDS[@]} -eq 0 ] || kill "${LOGS_PF_PIDS[@]}" 2>/dev/null || true
   # the assertions' temporary files, all named after INIT
   [ -z "$INIT" ] || rm -f "$INIT" "$INIT".*
+  if [ -n "$TEARDOWN" ]; then
+    echo "tearing down the cluster (KEEP_CLUSTER=1 keeps it)"
+    y-cluster teardown -c "$TEARDOWN" >/dev/null 2>&1 || echo "teardown failed: y-cluster teardown -c $TEARDOWN" >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -347,6 +360,11 @@ if y-cluster detect --context "$CONTEXT" >/dev/null 2>&1; then
   echo "reusing running cluster"
 else
   y-cluster provision -c "$CLUSTER_CONFIG"
+  # only once provision succeeded: teardown finds a cluster by its config's
+  # name, which every checkout shares, so after a failed provision (such as
+  # the preflight finding another checkout's cluster on the ports) it would
+  # remove that other cluster
+  [ "$MODE" = up ] || [ "${KEEP_CLUSTER:-}" = 1 ] || TEARDOWN=$CLUSTER_CONFIG
 fi
 BACKEND=$(y-cluster detect --context "$CONTEXT")
 echo "backend: $BACKEND"

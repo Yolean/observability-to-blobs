@@ -361,7 +361,7 @@ copies the repository into a volume instead of mounting it (a remote
 daemon shares no files), so `build.sh check` and `bump` run there for both
 platforms after one `build.sh host-setup` on the guest.
 `SKIP_BUILD=1 ./test.sh itest` reuses the last images for a quick loop
-against the running cluster.
+against a running cluster, from `./test.sh up` or a run with `KEEP_CLUSTER=1`.
 
 **Run the tests before every push**, in this repository and in forks
 alike: `./test.sh` for any change to code, manifests, `test.sh` or
@@ -523,8 +523,11 @@ Not part of `test.sh` because they take the cluster down or load it:
 era; to be re-run against the new blob). They still read the PoC's
 parquet keys, so they find nothing in the current bucket.
 
-The cluster is left running. `y-cluster teardown -c itest/cluster/qemu` (or
-`.../docker`) removes it. While it runs, `local/blobs.sh` opens a DuckDB
+A run that provisions its cluster tears it down when it exits; with
+`KEEP_CLUSTER=1` it is left running, as it is after `./test.sh up` and when
+the run reused a running cluster. `y-cluster teardown -c itest/cluster/qemu`
+(or `.../docker`) removes it, and what a provision that failed partway left.
+While it runs, `local/blobs.sh` opens a DuckDB
 session over the bucket with a view per table (`local/README.md`);
 `PARQUET_KEYS_DIR=target/itest/parquet-keys` gives it the itest's keys.
 

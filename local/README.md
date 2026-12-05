@@ -1,7 +1,7 @@
 # Local ad-hoc and alerts stacks
 
 Both stacks read the bucket that `./test.sh up` (or a completed
-`./test.sh itest`) leaves reachable on NodePort 30070 (`S3_PORT`), and
+`KEEP_CLUSTER=1 ./test.sh itest`) leaves reachable on NodePort 30070 (`S3_PORT`), and
 run on this machine, outside the cluster: a receiver-mode Prometheus in
 plain docker (published port, no host networking, so macOS works) plus
 the tailer as a host process. Commands assume the repo root as cwd.
