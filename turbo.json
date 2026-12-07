@@ -22,7 +22,7 @@
     // tools/y-obs/release.sh, as the release workflow runs it: y-obs for this host's
     // platform with the DuckDB httpfs extension embedded, target/dist/obs-<os>-<arch> and
     // its .sha256
-    "build": {
+    "compile": {
       "cache": false,
       // VERSION: the version the binary reports (main.version), as the release workflow sets
       // it from the tag; unset or empty, release.sh's default dev
