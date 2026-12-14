@@ -7,5 +7,5 @@ resources:
 - ../base
 images:
 - name: ghcr.io/yolean/observability-state
-  newTag: 20261106T142948Z
-  digest: sha256:48fbf82c747ae460b181c0eceab9768bce29a4d1c1c79b400a07cb2c36e93123
+  newTag: 20261214T215504Z
+  digest: sha256:de39d0b5a423938a0a428570fdc17c362cdaf183d3fa030fea7fa865c42320c1
