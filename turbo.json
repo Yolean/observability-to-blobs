@@ -48,7 +48,10 @@
         "BUILDKIT_HOST", "BUILDKIT_TLS_DIR",
         // where y-cluster keeps its cache, config and state, and its own overrides
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
-        "Y_CLUSTER_*"
+        "Y_CLUSTER_*",
+        // ystack's y-cluster wrapper finds its pinned release through YSTACK_HOME, and without
+        // it exits 1 with nothing on stderr
+        "YSTACK_HOME"
       ],
       // the images, the host tarball, the compactor's binaries, the y-obs it runs, and the
       // itest's state
