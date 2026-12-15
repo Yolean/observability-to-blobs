@@ -223,14 +223,24 @@ if [ "$MODE" = all ] || [ "$MODE" = checks ]; then
   phase "checks: turbo"
   # turbo run <task>: each task of turbo.json is a script of package.json that
   # starts with an executable of this repository, and the reverse; uncached,
-  # with its outputs declared
+  # with its outputs declared. turbo runs them with the pnpm devEngines names,
+  # which fails outside the range instead of switching (no packageManager),
+  # and pnpm-lock.yaml records that range, or pnpm writes one on a run
   python3 - <<'PY'
 import json, os, re, sys
 # turbo.json allows // comments; a string such as its $schema URL stays
 src = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*', lambda m: m.group(1) or '', open('turbo.json').read())
 tasks = json.loads(src)['tasks']
-scripts = json.load(open('package.json'))['scripts']
+package = json.load(open('package.json'))
+scripts = package['scripts']
 errors = []
+pm = package.get('devEngines', {}).get('packageManager', {})
+if pm.get('name') != 'pnpm' or pm.get('onFail') != 'error' or not pm.get('version'):
+    errors.append(f"package.json: devEngines.packageManager {pm}, want pnpm, a version range and onFail error")
+if 'packageManager' in package:
+    errors.append("package.json: packageManager next to devEngines")
+if not os.path.isfile('pnpm-lock.yaml') or f"specifier: '{pm.get('version')}'" not in open('pnpm-lock.yaml').read():
+    errors.append(f"pnpm-lock.yaml does not record pnpm {pm.get('version')}")
 if set(tasks) != set(scripts):
     errors.append(f"turbo.json tasks {sorted(tasks)}, package.json scripts {sorted(scripts)}")
 for name, task in tasks.items():
