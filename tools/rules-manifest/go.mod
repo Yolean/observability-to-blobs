@@ -2,7 +2,7 @@ module github.com/Yolean/observability-to-blobs/tools/rules-manifest
 
 go 1.26
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/prometheus/prometheus v0.314.0

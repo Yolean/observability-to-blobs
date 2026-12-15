@@ -2,7 +2,7 @@ module github.com/Yolean/observability-to-blobs/tools/y-obs
 
 go 1.26.0
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/Yolean/observability-to-blobs/images/fluentbit/plugins/k8s_objects v0.0.0-00010101000000-000000000000

@@ -2,7 +2,7 @@ module github.com/Yolean/observability-to-blobs/images/blobs-to-prometheus
 
 go 1.26
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/golang/snappy v1.0.0
