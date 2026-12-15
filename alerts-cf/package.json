@@ -2,6 +2,7 @@
   "name": "alerts-cf",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.29.1",
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
