@@ -220,6 +220,32 @@ if [ "$MODE" = all ] || [ "$MODE" = checks ]; then
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' itest/host/s3-recorder.py
   kubectl kustomize itest/host >/dev/null
 
+  phase "checks: turbo"
+  # turbo run <task>: each task of turbo.json is a script of package.json that
+  # starts with an executable of this repository, and the reverse; uncached,
+  # with its outputs declared
+  python3 - <<'PY'
+import json, os, re, sys
+# turbo.json allows // comments; a string such as its $schema URL stays
+src = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*', lambda m: m.group(1) or '', open('turbo.json').read())
+tasks = json.loads(src)['tasks']
+scripts = json.load(open('package.json'))['scripts']
+errors = []
+if set(tasks) != set(scripts):
+    errors.append(f"turbo.json tasks {sorted(tasks)}, package.json scripts {sorted(scripts)}")
+for name, task in tasks.items():
+    if task.get('cache') is not False:
+        errors.append(f"turbo.json: task {name} is cached")
+    if 'outputs' not in task:
+        errors.append(f"turbo.json: task {name} declares no outputs")
+for name, cmd in scripts.items():
+    if not (os.path.isfile(cmd.split()[0]) and os.access(cmd.split()[0], os.X_OK)):
+        errors.append(f"package.json: script {name} does not start with an executable here: {cmd}")
+for e in errors:
+    print(f"FAIL: {e}", file=sys.stderr)
+sys.exit(1 if errors else 0)
+PY
+
   phase "checks: kustomize"
   kubectl kustomize agent >/dev/null
   kubectl kustomize k8sagent >/dev/null
