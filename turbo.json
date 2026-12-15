@@ -10,7 +10,9 @@
     "GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB",
     "GOPRIVATE", "GONOSUMDB", "TMPDIR",
     // where test.sh finds the API server binaries of tools/y-obs's tests, else it downloads them
-    "KUBEBUILDER_ASSETS"
+    "KUBEBUILDER_ASSETS",
+    // where go, setup-envtest, y-obs's tests and y-cluster keep their caches, data and config
+    "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"
   ],
   "tasks": {
     // ./test.sh checks needs go, kubectl, shellcheck, duckdb, jq and python3; CI runs it as
@@ -33,22 +35,25 @@
     // leaves it running (the header of test.sh)
     "e2e": {
       "cache": false,
-      // what test.sh tests instead of what it builds
-      "env": ["SKIP_BUILD", "IMAGE_REF", "HOST_TARBALL"],
+      // what test.sh tests instead of what it builds, and the version and distribution
+      // image of the host tarball it builds (images/fluentbit/host/build.sh)
+      "env": ["SKIP_BUILD", "IMAGE_REF", "HOST_TARBALL", "HOST_VERSION", "BUILD_BASE"],
       "passThroughEnv": [
         // another cluster config and this host's ends of the port-forwards (test.sh's Env)
         "CLUSTER_CONFIG", "CONTEXT", "S3_PORT", "BUILDKIT_PORT", "LOGS_PORT", "PUT_LOGS_PORT",
         "SERVE_LOGS_PORT", "LOCAL_PORT",
-        // the image builder and its extra flags
+        // the image builder and its extra flags, and what a GitHub Actions cache in those
+        // flags (--cache-from type=gha, as CI's) reads
         "IMAGE_BUILDER", "IMAGE_BUILD_ARGS", "HOST_BUILD_ARGS", "BUILD_CACHE_VOLUME",
-        "BUILD_SRC_VOLUME",
+        "BUILD_SRC_VOLUME", "ACTIONS_CACHE_URL", "ACTIONS_RESULTS_URL", "ACTIONS_RUNTIME_TOKEN",
+        // the Prometheus server of the y-obs prometheus assertions
+        "PROMETHEUS",
         // the daemon or BuildKit the builds reach, plain or the y-cluster dockerhost guest:
         // without DOCKER_TLS_VERIFY and DOCKER_CERT_PATH docker fails against a TLS daemon
         "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG",
         "BUILDKIT_HOST", "BUILDKIT_TLS_DIR",
-        // where y-cluster keeps its cache, config and state, and its own overrides
-        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
-        "Y_CLUSTER_*",
+        // how y-cluster's lifetime timer reaches the user's systemd, and its own overrides
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "Y_CLUSTER_*",
         // ystack's y-cluster wrapper finds its pinned release through YSTACK_HOME, and without
         // it exits 1 with nothing on stderr
         "YSTACK_HOME"
