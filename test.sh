@@ -10,8 +10,9 @@
 #                        compactor and the sample workloads, print how to
 #                        look around; no checks, no assertions, nothing purged.
 #   ./test.sh host       only the host phase (HOST_MODE.md) against the running
-#                        qemu cluster: itest/host/phase.sh. It also runs at
-#                        the end of the full run, on the qemu backend.
+#                        qemu cluster (from up, or a run with KEEP_CLUSTER=1):
+#                        itest/host/phase.sh. It also runs at the end of the
+#                        full run, on the qemu backend.
 #
 # Env:
 #   SKIP_BUILD=1         reuse target/images/node-agent.tar and
@@ -37,6 +38,8 @@
 #   KUBEBUILDER_ASSETS   etcd, kube-apiserver and kubectl at ENVTEST_K8S for
 #                        tools/y-obs's tests (default: setup-envtest
 #                        downloads them; the itest's are the cluster's release)
+#   KEEP_CLUSTER=1       leave the cluster running after an itest that
+#                        provisioned it (the default is to tear it down)
 #   IMAGE_BUILDER        docker (default when docker is installed), buildkit
 #                        (buildctl against BUILDKIT_HOST, the default when it is
 #                        set; with BUILDKIT_TLS_DIR when that is set too, as
@@ -44,13 +47,19 @@
 #                        against a rootless BuildKit pod in the itest cluster,
 #                        default without docker: no daemon on the host at all)
 #
-# The cluster is left running; y-cluster teardown -c <config dir> removes it.
+# A run that provisions its cluster tears it down when it exits, passed or
+# failed, unless KEEP_CLUSTER=1. A cluster that was already running (an
+# earlier `up`, or KEEP_CLUSTER=1) is reused and left running, and `up` always
+# leaves its cluster; y-cluster teardown -c <config dir> removes it, and a
+# provision that failed partway, which is left as it is.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 CONTEXT=${CONTEXT:-node-agent}
 IMAGE=node-agent:itest
 BUCKET=node-agent
+# the multi-cluster phase's (further down), on the same gateway
+MULTI_BUCKET=node-agent-multi
 CLUSTER=itest
 # the second compactor, in spool mode, and the stock Fluent Bit that
 # uploads to its put endpoint (itest/compactor-put)
@@ -80,12 +89,18 @@ INIT=""
 AT_PID=""
 # the port-forwards to the logs API (logs_forward below)
 LOGS_PF_PIDS=()
+# the cluster this run provisioned, torn down on exit (KEEP_CLUSTER above)
+TEARDOWN=""
 cleanup() {
   [ -z "$BUILDKIT_PF" ] || kill "$BUILDKIT_PF" 2>/dev/null || true
   [ -z "$AT_PID" ] || kill "$AT_PID" 2>/dev/null || true
   [ ${#LOGS_PF_PIDS[@]} -eq 0 ] || kill "${LOGS_PF_PIDS[@]}" 2>/dev/null || true
   # the assertions' temporary files, all named after INIT
   [ -z "$INIT" ] || rm -f "$INIT" "$INIT".*
+  if [ -n "$TEARDOWN" ]; then
+    echo "tearing down the cluster (KEEP_CLUSTER=1 keeps it)"
+    y-cluster teardown -c "$TEARDOWN" >/dev/null 2>&1 || echo "teardown failed: y-cluster teardown -c $TEARDOWN" >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -104,14 +119,33 @@ need() {
 }
 # The Kubernetes release of the API servers in tools/y-obs's
 # acceptance test, the source and apiserver-at both. The itest's
-# apiserver-at runs the itest cluster's own release instead (at_assets).
+# apiserver-at runs the itest cluster's own release instead, which
+# itest/cluster/*/y-cluster-provision.yaml pin to the same minor.
 ENVTEST_K8S=1.37.0
 SETUP_ENVTEST=v0.25.2
+# setup_envtest <release>: the path of the release's API server binaries,
+# downloaded once into setup-envtest's cache. They come from GitHub's
+# release assets, which answer 5xx at times (seen: a 504 on a CI run), so
+# up to three attempts, 15 s and 30 s apart.
+setup_envtest() {
+  local attempt path
+  for attempt in 1 2 3; do
+    if path=$(GOFLAGS='' go run "sigs.k8s.io/controller-runtime/tools/setup-envtest@$SETUP_ENVTEST" use "$1" -p path); then
+      echo "$path"
+      return 0
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      echo "setup-envtest: attempt $attempt for Kubernetes $1 failed, retrying in $((attempt * 15)) s" >&2
+      sleep $((attempt * 15))
+    fi
+  done
+  return 1
+}
 # envtest_assets: KUBEBUILDER_ASSETS, downloaded once into setup-envtest's
 # cache unless already set
 envtest_assets() {
   if [ -z "${KUBEBUILDER_ASSETS:-}" ]; then
-    KUBEBUILDER_ASSETS=$(GOFLAGS='' go run "sigs.k8s.io/controller-runtime/tools/setup-envtest@$SETUP_ENVTEST" use "$ENVTEST_K8S" -p path) \
+    KUBEBUILDER_ASSETS=$(setup_envtest "$ENVTEST_K8S") \
       || fail "setup-envtest could not provide Kubernetes $ENVTEST_K8S"
   fi
   export KUBEBUILDER_ASSETS
@@ -180,8 +214,9 @@ if [ "$MODE" = all ] || [ "$MODE" = checks ]; then
   phase "checks: host mode"
   need jq "https://jqlang.github.io/jq/"
   need python3 "python3"
-  shellcheck images/fluentbit/host/*.sh itest/host/*.sh
+  shellcheck images/fluentbit/host/*.sh itest/host/*.sh itest/host-docker/*.sh
   images/fluentbit/host/test-heartbeat.sh
+  images/fluentbit/host/test-launch.sh
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' itest/host/s3-recorder.py
   kubectl kustomize itest/host >/dev/null
 
@@ -325,6 +360,11 @@ if y-cluster detect --context "$CONTEXT" >/dev/null 2>&1; then
   echo "reusing running cluster"
 else
   y-cluster provision -c "$CLUSTER_CONFIG"
+  # only once provision succeeded: teardown finds a cluster by its config's
+  # name, which every checkout shares, so after a failed provision (such as
+  # the preflight finding another checkout's cluster on the ports) it would
+  # remove that other cluster
+  [ "$MODE" = up ] || [ "${KEEP_CLUSTER:-}" = 1 ] || TEARDOWN=$CLUSTER_CONFIG
 fi
 BACKEND=$(y-cluster detect --context "$CONTEXT")
 echo "backend: $BACKEND"
@@ -742,9 +782,14 @@ LOGS_HDR=$INIT.logs.headers LOGS_OUT=$INIT.logs.body
 cat >"$INIT_S3" <<SQL
 .output /dev/null
 INSTALL httpfs; LOAD httpfs; SET TimeZone='UTC';
-SET s3_region='us-east-1'; SET s3_endpoint='127.0.0.1:$S3_PORT';
-SET s3_access_key_id='demoaccess'; SET s3_secret_access_key='demosecret';
-SET s3_use_ssl=false; SET s3_url_style='path';
+-- scoped to the bucket, as itest/host-docker does: a persistent secret for
+-- s3:// on this machine would otherwise win over SET s3_*
+CREATE OR REPLACE SECRET node_itest (TYPE s3, KEY_ID 'demoaccess', SECRET 'demosecret',
+  REGION 'us-east-1', ENDPOINT '127.0.0.1:$S3_PORT', USE_SSL false, URL_STYLE 'path',
+  SCOPE 's3://$BUCKET/');
+CREATE OR REPLACE SECRET node_itest_multi (TYPE s3, KEY_ID 'demoaccess', SECRET 'demosecret',
+  REGION 'us-east-1', ENDPOINT '127.0.0.1:$S3_PORT', USE_SSL false, URL_STYLE 'path',
+  SCOPE 's3://$MULTI_BUCKET/');
 SQL
 # the compactor's parquet keys; 0600 like the S3 one (umask above)
 for f in "$PARQUET_KEYS"/*; do
@@ -1252,7 +1297,7 @@ phase "assert: kubectl at a time (y-obs apiserver-at)"
 # roles to the state (seen: 1.37 against a 1.35 cluster, 2026-10-07)
 need jq "https://jqlang.github.io/jq/"
 AT_K8S=$($KUBECTL version -o json | jq -r .serverVersion.gitVersion | sed -E 's/^v([0-9]+\.[0-9]+)\..*/\1.x/')
-AT_ASSETS=$(GOFLAGS='' go run "sigs.k8s.io/controller-runtime/tools/setup-envtest@$SETUP_ENVTEST" use "$AT_K8S" -p path) \
+AT_ASSETS=$(setup_envtest "$AT_K8S") \
   || fail "setup-envtest could not provide Kubernetes $AT_K8S"
 echo "  apiserver-at runs Kubernetes $AT_K8S: $AT_ASSETS"
 (cd tools/y-obs && go build -o ../../target/bin/y-obs .) || fail "build tools/y-obs"
@@ -1751,7 +1796,6 @@ phase "assert: one compactor for every cluster of a bucket (itest/compactor-mult
 # $CLUSTER and $CLUSTER-copy: the compactor without CLUSTER_NAME finds both
 # and writes each the same as the other, as two compactors of one cluster
 # each would.
-MULTI_BUCKET=node-agent-multi
 $KUBECTL -n observability-multi scale deployment/blobs-compactor --replicas=0 >/dev/null 2>&1 || true
 $KUBECTL delete pod copy-multi --ignore-not-found >/dev/null 2>&1
 $KUBECTL run copy-multi --restart=Never --image=amazon/aws-cli:2.22.35 \
