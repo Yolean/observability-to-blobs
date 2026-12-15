@@ -234,13 +234,23 @@ tasks = json.loads(src)['tasks']
 package = json.load(open('package.json'))
 scripts = package['scripts']
 errors = []
-pm = package.get('devEngines', {}).get('packageManager', {})
-if pm.get('name') != 'pnpm' or pm.get('onFail') != 'error' or not pm.get('version'):
+devEngines = package.get('devEngines')
+pm = devEngines.get('packageManager') if isinstance(devEngines, dict) else None
+version = pm.get('version') if isinstance(pm, dict) else None
+if not isinstance(pm, dict) or pm.get('name') != 'pnpm' or pm.get('onFail') != 'error' \
+        or not isinstance(version, str) or re.fullmatch(r'v?[0-9]+(\.[0-9]+)*', version.strip()):
     errors.append(f"package.json: devEngines.packageManager {pm}, want pnpm, a version range and onFail error")
 if 'packageManager' in package:
     errors.append("package.json: packageManager next to devEngines")
-if not os.path.isfile('pnpm-lock.yaml') or f"specifier: '{pm.get('version')}'" not in open('pnpm-lock.yaml').read():
-    errors.append(f"pnpm-lock.yaml does not record pnpm {pm.get('version')}")
+# pnpm 12's lockfile of a project without dependencies: pnpm under the root
+# importer's packageManagerDependencies, then the project's document, which
+# pnpm install adds; without it the next pnpm install rewrites the file
+docs = [d for d in re.split(r'^---$', open('pnpm-lock.yaml').read() if os.path.isfile('pnpm-lock.yaml') else '', flags=re.M) if d.strip()]
+m = re.search(r"^  \.:\n(?:    .*\n)*?    packageManagerDependencies:\n      pnpm:\n        specifier: (.+)$", docs[0], re.M) if docs else None
+if isinstance(version, str) and (not m or m.group(1).strip().strip("'\"") != version):
+    errors.append(f"pnpm-lock.yaml does not record pnpm {version} under packageManagerDependencies")
+if len(docs) != 2 or not re.search(r"^lockfileVersion: ", docs[1], re.M) or not re.search(r"^importers:\n\n  \.:", docs[1], re.M):
+    errors.append("pnpm-lock.yaml lacks the project's document, which pnpm install writes")
 if set(tasks) != set(scripts):
     errors.append(f"turbo.json tasks {sorted(tasks)}, package.json scripts {sorted(scripts)}")
 for name, task in tasks.items():
