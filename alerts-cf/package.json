@@ -2,7 +2,9 @@
   "name": "alerts-cf",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.29.1",
+  "devEngines": {
+    "packageManager": { "name": "pnpm", "version": ">=12.16.1 <13", "onFail": "error" }
+  },
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
