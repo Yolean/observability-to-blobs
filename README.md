@@ -325,8 +325,9 @@ It gives the agent a ServiceAccount that may get `nodes/metrics` and nothing
 else, with a token that only the kubelet is sent. The agent still never talks
 to the API server. `agent/kubelet/targets.yaml` keeps a short list of metrics,
 the node's pressure (PSI) from the root cgroup among them; an overlay replaces
-the file to keep others (`configMapGenerator` `node-agent-static-targets`,
-with `namespace: observability` and `behavior: merge`).
+the file to keep others, with a patch of the ConfigMap
+`node-agent-static-targets`: a `configMapGenerator` cannot merge into it,
+since kustomize runs an overlay's generators before its components.
 
 The file is `static_targets_file` (env `STATIC_TARGETS_FILE`), a list of
 endpoints on the node: `scrape` (the rows' scrape path) and `target`
