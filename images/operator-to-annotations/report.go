@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -82,7 +83,8 @@ const (
 
 // NewReport computes pm's report over pods, the cluster's pods in the
 // namespaces pm selects from (others are ignored). A pod's selection is
-// as at admission: its labels now.
+// as at admission: its labels now. A pod that pm's relabelings drop is
+// not selected.
 func NewReport(pm *monitoringv1.PodMonitor, pods []corev1.Pod) Report {
 	r := Report{PodMonitor: key(pm), Generation: pm.Generation}
 	spec, endpoints := Untranslated(pm)
@@ -123,6 +125,9 @@ func NewReport(pm *monitoringv1.PodMonitor, pods []corev1.Pod) Report {
 			r.Annotated = append(r.Annotated, ref)
 			continue
 		}
+		if dropsPod(pm, pod) {
+			continue
+		}
 		if len(marked) == 0 && HasScrapeAnnotations(pod.Annotations) {
 			r.PreannotatedCount++
 			r.Preannotated = append(r.Preannotated, ref)
@@ -150,11 +155,18 @@ func NewReport(pm *monitoringv1.PodMonitor, pods []corev1.Pod) Report {
 	return r
 }
 
+// asAdmitted is the pod without the annotations that the webhook wrote.
+func asAdmitted(pod *corev1.Pod) *corev1.Pod {
+	p := &corev1.Pod{ObjectMeta: *pod.ObjectMeta.DeepCopy(), Spec: pod.Spec}
+	maps.DeleteFunc(p.Annotations, func(k, _ string) bool { return k == Marker || strings.HasPrefix(k, otelPrefix) })
+	return p
+}
+
 // stale is whether a pod annotated for pm alone has other scrape
 // annotations than pm translates to now. A pod that several PodMonitors
 // annotated is not checked: which ports each took depends on all of them.
 func stale(pm *monitoringv1.PodMonitor, pod *corev1.Pod) bool {
-	want := Translate(pod.Namespace+"/"+pod.Name, &corev1.Pod{Spec: pod.Spec}, []*monitoringv1.PodMonitor{pm}).Annotations
+	want := Translate(pod.Namespace+"/"+pod.Name, asAdmitted(pod), []*monitoringv1.PodMonitor{pm}).Annotations
 	for k, v := range pod.Annotations {
 		if strings.HasPrefix(k, otelPrefix) && want[k] != v {
 			return true
@@ -176,7 +188,7 @@ func skipReason(pm *monitoringv1.PodMonitor, pod *corev1.Pod) string {
 	marked := MarkedBy(pod.Annotations)
 	// what this PodMonitor alone would add: a reason of its own (no port,
 	// or a port another PodMonitor took) shows in the translation
-	res := Translate(pod.Namespace+"/"+pod.Name, &corev1.Pod{Spec: pod.Spec}, []*monitoringv1.PodMonitor{pm})
+	res := Translate(pod.Namespace+"/"+pod.Name, asAdmitted(pod), []*monitoringv1.PodMonitor{pm})
 	if c := res.Contributions; len(c) == 1 && c[0].Reason != "" {
 		return c[0].Reason
 	}

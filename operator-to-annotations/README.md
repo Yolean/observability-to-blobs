@@ -145,6 +145,16 @@ name if there is one, and a `keep` on it can drop every series.
 - **A port two endpoints resolve to** keeps the first, PodMonitors in
   namespace/name order and endpoints in theirs, with a warning when their
   settings differ.
+- **`relabelings` that filter** decide which ports are annotated, as they
+  decide which targets the operator's Prometheus keeps. The rules run
+  when the pod is admitted, on the labels known then: `namespace`,
+  `container`, and Prometheus's `__meta_kubernetes_*` for the namespace's
+  name, the pod's labels and annotations, its controller's kind and name,
+  and the container and its port. So a PodMonitor that selects every pod
+  and keeps those with an annotation annotates only those, and the report
+  leaves out the pods it drops, as it does pods that `selector` leaves
+  out. A `keep` or `drop` on any other label (the pod's name, node, phase
+  or address, the `job`) is not applied: the pod is annotated.
 - **Fields it cannot translate** are warned about, and the rest is
   translated (below).
 - **A marker**, `observability-to-blobs/podmonitors: <namespace>/<name>,…`,
@@ -197,7 +207,7 @@ exist so that manifests apply; rules are a separate concern
 ### Not translated
 
 The annotations carry a port, a path, an interval, `honorLabels` and the
-metric relabelings. Everything else is warned about and left out;
+metric relabelings, for the ports that `relabelings` keep. Everything else is warned about and left out;
 `scheme: http`, `filterRunning: true`, `followRedirects: true` and
 `enableHttp2` are what the agent does anyway, and are not.
 
@@ -206,7 +216,8 @@ metric relabelings. Everything else is warned about and left out;
 | `scheme: https`, `tlsConfig`, `authorization`, `basicAuth`, `oauth2`, `bearerTokenSecret`, proxy settings | the agent scrapes plain http with no credentials (root README, "What the annotations cannot do"); the target is annotated and fails its scrape, `up` 0 |
 | `scrapeTimeout` | the agent has one timeout for every target |
 | `params` | no URL parameters in the annotations |
-| `relabelings`, `honorTimestamps`, `trackTimestampsStaleness` | the target is the pod's address and port, and its identity is in each row's columns, so there are no target labels to relabel; a sample's own timestamp is not kept, each row has the scrape's time |
+| `relabelings` that do more than filter on labels known at admission (above) | the target is the pod's address and port, and its identity is in each row's columns, so there are no target labels to relabel; listed for an endpoint with any such rule, whose other filters still apply |
+| `honorTimestamps`, `trackTimestampsStaleness` | a sample's own timestamp is not kept, each row has the scrape's time |
 | spec `sampleLimit`, `targetLimit`, label limits, `bodySizeLimit`, `keepDroppedTargets`, scrape protocols, native histogram settings, `scrapeClass` | settings of a Prometheus server, not of a scrape target |
 
 `jobLabel`, `podTargetLabels` and `attachMetadata` are not counted as

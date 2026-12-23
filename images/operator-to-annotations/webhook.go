@@ -29,6 +29,7 @@ func (a *podAnnotator) Handle(ctx context.Context, req admission.Request) admiss
 		a.log.Error("decoding the pod, admitted unannotated", "namespace", req.Namespace, "err", err)
 		return admission.Allowed("")
 	}
+	pod.Namespace = req.Namespace
 	name := pod.Name
 	if name == "" {
 		name = pod.GenerateName + "*"

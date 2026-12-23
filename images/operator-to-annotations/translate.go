@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -224,7 +225,10 @@ func Untranslated(pm *monitoringv1.PodMonitor) (spec []string, endpoints [][]str
 	for i := range pm.Spec.PodMetricsEndpoints {
 		ep := &pm.Spec.PodMetricsEndpoints[i]
 		fields := untranslated(ep, translatedEndpointFields)
-		if validateRelabel(relabelConfigs(ep.MetricRelabelConfigs)) != nil {
+		if carriesRelabelings(ep) {
+			fields = slices.DeleteFunc(fields, func(f string) bool { return f == "relabelings" })
+		}
+		if _, err := parseRelabel(relabelConfigs(ep.MetricRelabelConfigs)); err != nil {
 			fields = append(fields, "metricRelabelings")
 			sort.Strings(fields)
 		}
@@ -266,30 +270,30 @@ func relabelConfigs(in []monitoringv1.RelabelConfig) []relabelConfig {
 	return out
 }
 
-// validateRelabel is the agent's check of a metric_relabel_configs list
-// (cri_scrape's parseRelabel), by the same Prometheus code: a list it
-// fails, the agent would not apply.
-func validateRelabel(rules []relabelConfig) error {
+// parseRelabel parses and checks a list as the agent does with
+// metric_relabel_configs (cri_scrape's parseRelabel), by the same
+// Prometheus code: a list it fails, the agent would not apply.
+func parseRelabel(rules []relabelConfig) ([]*relabel.Config, error) {
 	if len(rules) == 0 {
-		return nil
+		return nil, nil
 	}
 	y, err := yaml.Marshal(rules)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var cfgs []*relabel.Config
 	if err := yamlv3.Unmarshal(y, &cfgs); err != nil {
-		return err
+		return nil, err
 	}
 	for i, c := range cfgs {
 		if c == nil {
-			return fmt.Errorf("rule %d is empty", i)
+			return nil, fmt.Errorf("rule %d is empty", i)
 		}
 		if err := c.Validate(model.UTF8Validation); err != nil {
-			return fmt.Errorf("rule %d: %w", i, err)
+			return nil, fmt.Errorf("rule %d: %w", i, err)
 		}
 	}
-	return nil
+	return cfgs, nil
 }
 
 // targetLabels are what Prometheus gives a PodMonitor target besides the
@@ -345,7 +349,8 @@ func key(pm *monitoringv1.PodMonitor) string { return pm.Namespace + "/" + pm.Na
 // endpoint sets them. Never the pod-level
 // keys. selecting must hold only PodMonitors that select the pod; podName
 // names it in warnings. A port that two endpoints resolve to keeps the
-// first, PodMonitors in namespace/name order and endpoints in theirs.
+// first, PodMonitors in namespace/name order and endpoints in theirs. A
+// port that the endpoint's relabelings drop is not annotated.
 func Translate(podName string, pod *corev1.Pod, selecting []*monitoringv1.PodMonitor) Result {
 	monitors := append([]*monitoringv1.PodMonitor(nil), selecting...)
 	sort.Slice(monitors, func(i, j int) bool { return key(monitors[i]) < key(monitors[j]) })
@@ -382,6 +387,11 @@ func Translate(podName string, pod *corev1.Pod, selecting []*monitoringv1.PodMon
 			ep := &pm.Spec.PodMetricsEndpoints[i]
 			where := fmt.Sprintf("PodMonitor %s endpoint %d", key(pm), i)
 			ports, msg := resolve(ep, &pod.Spec)
+			ports, dropped := keptPorts(ep, pod, ports)
+			if dropped {
+				reasons = append(reasons, "its relabelings drop the pod")
+				continue
+			}
 			if msg != "" {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("pod %s, %s: %s", podName, where, msg))
 				if len(ports) == 0 {
@@ -390,7 +400,7 @@ func Translate(podName string, pod *corev1.Pod, selecting []*monitoringv1.PodMon
 			}
 			cfg := otelConfig{MetricsPath: ep.Path, MetricRelabelConfigs: relabelConfigs(ep.MetricRelabelConfigs),
 				HonorLabels: ep.HonorLabels}
-			if err := validateRelabel(cfg.MetricRelabelConfigs); err != nil {
+			if _, err := parseRelabel(cfg.MetricRelabelConfigs); err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("pod %s, %s: metricRelabelings do not validate, not translated: every sample is shipped: %v",
 					podName, where, err))
 				cfg.MetricRelabelConfigs = nil
