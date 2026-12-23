@@ -90,8 +90,8 @@ and never from the Kubernetes API. Both conventions share these rules:
 - Every target is attributed to the container that declares its port. A
   port that no running container declares is still scraped, with
   container `""`.
-- Every target is scraped every 15 s with a 10 s timeout, the agent's
-  `scrape_interval` and `scrape_timeout` (`agent/fluent-bit.yaml`), unless
+- Every target is scraped every 15 s (the agent's env `SCRAPE_INTERVAL`)
+  with a 10 s timeout (`scrape_timeout`, `agent/fluent-bit.yaml`), unless
   a `collection_interval` below says otherwise.
 - A boolean is true when it is `true`, `1` or `yes`, in any case, and
   false otherwise.
@@ -297,6 +297,37 @@ By design, and so permanently:
 Not built: a scrape timeout or TLS settings per target, in either form;
 and in the OpenTelemetry form a `scheme` (it is always `http`), auth, URL
 parameters and target relabeling (`relabel_configs`).
+
+### The kubelet
+
+No pod's annotations describe the kubelet, which serves the containers' CPU
+and memory (`/metrics/cadvisor`) and the volumes' usage (`/metrics`). The
+component `agent/kubelet` has every agent scrape its own node's:
+
+```yaml
+resources:
+- https://github.com/Yolean/observability-to-blobs/agent?ref=<ref>
+components:
+- https://github.com/Yolean/observability-to-blobs/agent/kubelet?ref=<ref>
+```
+
+It gives the agent a ServiceAccount that may get `nodes/metrics` and nothing
+else, with a token that only the kubelet is sent. The agent still never talks
+to the API server. `agent/kubelet/targets.yaml` keeps a short list of metrics,
+the node's pressure (PSI) from the root cgroup among them; an overlay replaces
+the file (`configMapGenerator`, `behavior: merge`) to keep others.
+
+The file is `static_targets_file` (env `STATIC_TARGETS_FILE`), a list of
+endpoints on the node: `scrape` (the rows' scrape path) and `target`
+(`host:port`, where `${NODE_IP}` is the node's address), and, named as in a
+Prometheus scrape config, `scheme`, `metrics_path`, `honor_labels`,
+`authorization.credentials_file` (with `https` only, read at every scrape),
+`tls_config.ca_file` and `.insecure_skip_verify` and
+`metric_relabel_configs`; `collection_interval` is as in the annotations.
+An error in the file stops the agent at start, unlike one in a pod's
+annotations. The rows carry no pod: their namespace is `_node` in the tiers,
+and with `honor_labels` the samples' own namespace, pod and container are the
+series'.
 
 ## Layout
 

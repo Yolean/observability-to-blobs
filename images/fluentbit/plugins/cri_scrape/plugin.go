@@ -110,7 +110,9 @@ func FLBPluginInit(plugin unsafe.Pointer) int {
 	}
 	for _, s := range cfg.statics {
 		t := s.target
-		t.namespace, t.pod, t.podUID, t.container, t.restart = self.namespace, self.pod, self.podUID, self.container, self.restart
+		if !s.foreign {
+			t.namespace, t.pod, t.podUID, t.container, t.restart = self.namespace, self.pod, self.podUID, self.container, self.restart
+		}
 		st.wg.Add(1)
 		go func() {
 			defer st.wg.Done()
@@ -147,6 +149,8 @@ type config struct {
 type staticTarget struct {
 	target target
 	scrape string
+	// foreign: not an endpoint of this pod's, so its rows carry no pod
+	foreign bool
 }
 
 // parseConfig reads and validates every setting; get returns def for an
@@ -201,6 +205,13 @@ func parseConfig(get func(key, def string) string) (config, error) {
 			return config{}, fmt.Errorf("static_targets: %w", err)
 		}
 		c.statics = append(c.statics, staticTarget{target: t, scrape: name})
+	}
+	if f := get("static_targets_file", os.Getenv("STATIC_TARGETS_FILE")); f != "" {
+		more, err := readStaticTargets(f, c.timeout)
+		if err != nil {
+			return config{}, fmt.Errorf("static_targets_file: %w", err)
+		}
+		c.statics = append(c.statics, more...)
 	}
 	return c, nil
 }

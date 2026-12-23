@@ -1,0 +1,42 @@
+# static_targets_file of cri_scrape (README.md, "The kubelet"). A kubelet
+# serves thousands of series per node; these are what container CPU and
+# memory, throttling, network, volume usage and node pressure need.
+- scrape: kubelet
+  scheme: https
+  target: ${NODE_IP}:10250
+  metrics_path: /metrics/cadvisor
+  honor_labels: true
+  authorization:
+    credentials_file: /var/run/secrets/kubelet/token
+  tls_config:
+    # most clusters' kubelets serve a self-signed certificate; the target is
+    # this node's own address
+    insecure_skip_verify: true
+  metric_relabel_configs:
+  - source_labels: [__name__]
+    regex: container_(cpu_usage_seconds_total|cpu_cfs_(periods|throttled_periods|throttled_seconds)_total|memory_working_set_bytes|memory_failures_total|network_(receive|transmit)_bytes_total|pressure_(cpu|io|memory)_(waiting|stalled)_seconds_total)|machine_(cpu_cores|memory_bytes)
+    action: keep
+  # pressure and page faults for the node only, faults that read the disk
+  - source_labels: [__name__, id]
+    regex: container_(pressure_.+|memory_failures_total);/.+
+    action: drop
+  - source_labels: [__name__, failure_type, scope]
+    regex: container_memory_failures_total;(pgfault;.*|[^;]*;hierarchy)
+    action: drop
+  # a pod's and a QoS class's cgroup, the sums of the containers' own
+  - source_labels: [__name__, container, id]
+    regex: container_(cpu|memory)_.+;;/.+
+    action: drop
+- scrape: kubelet
+  scheme: https
+  target: ${NODE_IP}:10250
+  metrics_path: /metrics
+  honor_labels: true
+  authorization:
+    credentials_file: /var/run/secrets/kubelet/token
+  tls_config:
+    insecure_skip_verify: true
+  metric_relabel_configs:
+  - source_labels: [__name__]
+    regex: kubelet_volume_stats_(available|capacity|used)_bytes
+    action: keep
