@@ -28,6 +28,12 @@ spec:
         args:
         - -c
         - /fluent-bit/etc/config/fluent-bit.yaml
+        # Keeps reading before it stops: what it has read is uploaded as it
+        # exits, and the rest is only read if the node stays
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         securityContext:
           # /var/log/pods and the CRI socket are root-only on the node
           runAsUser: 0
