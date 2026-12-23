@@ -1190,7 +1190,7 @@ assert "and its up and scrape_samples_scraped are there once" \
 assert "in more than one raw line, none over 8 MiB" \
   "SELECT count(*) > 0 AND bool_and(n > 1 AND longest < 8388608)
    FROM (SELECT json->>'time' AS time, count(*) AS n, max(length(json::VARCHAR)) AS longest FROM $RAW_OBJECTS
-         WHERE json->>'table' = 'metrics' AND json->>'pod' = 'metrics-large' GROUP BY 1)"
+         WHERE (json->>'table') = 'metrics' AND (json->>'pod') = 'metrics-large' GROUP BY 1)"
 
 # agent/kubelet: the node's own kubelet, over https with the pod's token
 assert "both of the kubelet's paths are up at every scrape, each its own scrape, and belong to no pod" \
