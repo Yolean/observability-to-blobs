@@ -256,7 +256,19 @@ PodMonitor is not translated in full or has skipped or stale pods:
   of the pod; another PodMonitor took the ports; not annotated at
   admission (created before the webhook, or while it was down).
 
-The report is not written anywhere else yet. The PodMonitor's `status`
+The controller's own metrics, on port 8080, which its pod template asks
+the agent to scrape, have the reports' sums:
+
+- `operator_to_annotations_pods{state}`: `annotated`, `stale`,
+  `preannotated` and `skipped`, over all PodMonitors; a pod that two
+  select counts for each. `skipped` above 0 for longer than a rollout is
+  what to alert on: those pods are not scraped until they are recreated.
+- `operator_to_annotations_podmonitors{condition}`.
+
+They have no labels for the PodMonitor or the pod; the log has those.
+Nothing is exposed before the first report.
+
+The reports are not written anywhere else yet. The PodMonitor's `status`
 would be the natural place, but the v1 CRD's status schema holds only
 `bindings` to a Prometheus-like workload with an `Accepted` condition, and
 the API server drops anything else. **TODO**, one of:

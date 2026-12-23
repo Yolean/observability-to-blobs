@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -17,7 +18,8 @@ import (
 
 // reporter keeps a Report per PodMonitor and logs it when it changes: at
 // level WARN while the PodMonitor is not translated in full or has
-// selected pods without its annotations, INFO otherwise.
+// selected pods without its annotations, INFO otherwise. It is also the
+// collector of their sums.
 type reporter struct {
 	client client.Reader
 	log    *slog.Logger
@@ -64,6 +66,43 @@ func (r *reporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	}
 	r.log.Log(ctx, level, "report", "report", rep)
 	return ctrl.Result{}, nil
+}
+
+var (
+	podsDesc = prometheus.NewDesc("operator_to_annotations_pods",
+		"Pods in the PodMonitors' reports, by the list they are in; a pod that two PodMonitors select counts for each.", []string{"state"}, nil)
+	podMonitorsDesc = prometheus.NewDesc("operator_to_annotations_podmonitors",
+		"PodMonitors by the condition of their report.", []string{"condition"}, nil)
+)
+
+func (r *reporter) Describe(ch chan<- *prometheus.Desc) {
+	ch <- podsDesc
+	ch <- podMonitorsDesc
+}
+
+// Collect sums the reports. Which PodMonitor and which pods is in the log:
+// a series for each would be most of what the controller exposes.
+func (r *reporter) Collect(ch chan<- prometheus.Metric) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.last) == 0 {
+		return // no PodMonitor, or a replica that is not the leader
+	}
+	pods := map[string]int{}
+	conditions := map[Condition]int{Translated: 0, PartiallyTranslated: 0, NotTranslated: 0}
+	for _, rep := range r.last {
+		pods["annotated"] += rep.AnnotatedCount
+		pods["stale"] += rep.StaleCount
+		pods["preannotated"] += rep.PreannotatedCount
+		pods["skipped"] += rep.SkippedCount
+		conditions[rep.Condition]++
+	}
+	for state, n := range pods {
+		ch <- prometheus.MustNewConstMetric(podsDesc, prometheus.GaugeValue, float64(n), state)
+	}
+	for c, n := range conditions {
+		ch <- prometheus.MustNewConstMetric(podMonitorsDesc, prometheus.GaugeValue, float64(n), string(c))
+	}
 }
 
 // podNamespaces is where pm's pods can be: "" for every namespace.

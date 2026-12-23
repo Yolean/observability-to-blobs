@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -80,10 +81,12 @@ func main() {
 		decoder:  admission.NewDecoder(scheme),
 		log:      log.With("component", "webhook"),
 	}})
+	reports := newReporter(mgr.GetCache(), log.With("component", "report"))
+	metrics.Registry.MustRegister(reports)
 	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&monitoringv1.PodMonitor{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(monitorsOf(mgr.GetCache(), log))).
-		Complete(newReporter(mgr.GetCache(), log.With("component", "report"))); err != nil {
+		Complete(reports); err != nil {
 		fatal(log, "PodMonitor controller", err)
 	}
 	pmKind := schema.GroupKind{Group: monitoringv1.SchemeGroupVersion.Group, Kind: monitoringv1.PodMonitorsKind}
