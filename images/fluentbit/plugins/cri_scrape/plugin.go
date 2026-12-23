@@ -213,6 +213,16 @@ func parseConfig(get func(key, def string) string) (config, error) {
 		}
 		c.statics = append(c.statics, more...)
 	}
+	// A target's rows carry no path, so up and the other synthetic samples
+	// of two paths with the same scrape and instance would be one series.
+	seen := map[string]bool{}
+	for _, s := range c.statics {
+		id := s.scrape + "@" + s.target.instance()
+		if seen[id] {
+			return config{}, fmt.Errorf("two static targets are %s: give each path a scrape of its own", id)
+		}
+		seen[id] = true
+	}
 	return c, nil
 }
 

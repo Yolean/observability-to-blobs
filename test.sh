@@ -1193,17 +1193,18 @@ assert "in more than one raw line, none over 8 MiB" \
          WHERE json->>'table' = 'metrics' AND json->>'pod' = 'metrics-large' GROUP BY 1)"
 
 # agent/kubelet: the node's own kubelet, over https with the pod's token
-assert "both of the kubelet's paths are up at every scrape, and belong to no pod" \
+assert "both of the kubelet's paths are up at every scrape, each its own scrape, and belong to no pod" \
   "SELECT bool_and(value = 1 AND pod IS NULL) FILTER (WHERE name = 'up')
-     AND count(*) FILTER (WHERE name = 'up') BETWEEN 1.7 * count(*) FILTER (WHERE name = 'machine_cpu_cores') AND 2.3 * count(*) FILTER (WHERE name = 'machine_cpu_cores')
-   FROM metrics WHERE scrape = 'kubelet'"
+     AND count(*) FILTER (WHERE name = 'up' AND scrape = 'kubelet-cadvisor') = count(*) FILTER (WHERE name = 'machine_cpu_cores')
+     AND count(*) FILTER (WHERE name = 'up' AND scrape = 'kubelet') BETWEEN 0.7 * count(*) FILTER (WHERE name = 'machine_cpu_cores') AND 1.3 * count(*) FILTER (WHERE name = 'machine_cpu_cores')
+   FROM metrics WHERE scrape IN ('kubelet-cadvisor', 'kubelet')"
 assert "cAdvisor's container memory and CPU, with the container's own namespace, pod and name" \
   "SELECT count(DISTINCT name) = 2 AND bool_and(value > 0) FROM metrics
-   WHERE scrape = 'kubelet' AND honor_labels AND name IN ('container_memory_working_set_bytes', 'container_cpu_usage_seconds_total')
+   WHERE scrape = 'kubelet-cadvisor' AND honor_labels AND name IN ('container_memory_working_set_bytes', 'container_cpu_usage_seconds_total')
      AND labels['namespace'] = 'default' AND labels['pod'] LIKE 'log-generator-%' AND labels['container'] = 'app'"
 assert "and of the kubelet's series only those that targets.yaml keeps" \
   "SELECT count(*) > 0 AND bool_and(regexp_matches(name, '^(container_(cpu|memory|network|pressure)_|machine_(cpu_cores|memory_bytes)\$|kubelet_volume_stats_|up\$|scrape_)'))
-   FROM metrics WHERE scrape = 'kubelet'"
+   FROM metrics WHERE scrape IN ('kubelet-cadvisor', 'kubelet')"
 
 phase "assert: prometheus-operator CRDs (operator-to-annotations/crds)"
 # a manifest at v1 applies; any other version, or a kind the base leaves

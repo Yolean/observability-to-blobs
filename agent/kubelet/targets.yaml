@@ -1,7 +1,9 @@
 # static_targets_file of cri_scrape (README.md, "The kubelet"). A kubelet
 # serves thousands of series per node; these are what container CPU and
-# memory, throttling, network, volume usage and node pressure need.
-- scrape: kubelet
+# memory, throttling, network, volume usage and node pressure need. Each
+# path has a scrape of its own: the rows carry no path, so the up of two
+# with one scrape would be one series.
+- scrape: kubelet-cadvisor
   scheme: https
   target: ${NODE_IP}:10250
   metrics_path: /metrics/cadvisor

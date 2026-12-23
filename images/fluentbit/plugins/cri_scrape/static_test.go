@@ -89,17 +89,18 @@ func TestStaticTargetsFileScrapesTheKubelet(t *testing.T) {
 
 func TestStaticTargetsFileRejects(t *testing.T) {
 	for name, y := range map[string]string{
-		"unknown field":     "- {scrape: a, target: 'h:1', honour_labels: true}",
-		"no scrape":         "- {target: 'h:1'}",
-		"no port":           "- {scrape: a, target: h}",
-		"no host":           "- {scrape: a, target: '$UNSET_HOST:1'}",
-		"scheme":            "- {scrape: a, target: 'h:1', scheme: ftp}",
-		"path":              "- {scrape: a, target: 'h:1', metrics_path: metrics}",
-		"interval":          "- {scrape: a, target: 'h:1', collection_interval: soon}",
-		"token over http":   "- {scrape: a, target: 'h:1', authorization: {credentials_file: /t}}",
-		"missing ca":        "- {scrape: a, target: 'h:1', scheme: https, tls_config: {ca_file: /nonexistent}}",
-		"rules":             "- {scrape: a, target: 'h:1', metric_relabel_configs: [{regex: '('}]}",
-		"not a list at all": "scrape: a",
+		"unknown field":           "- {scrape: a, target: 'h:1', honour_labels: true}",
+		"no scrape":               "- {target: 'h:1'}",
+		"no port":                 "- {scrape: a, target: h}",
+		"no host":                 "- {scrape: a, target: '$UNSET_HOST:1'}",
+		"scheme":                  "- {scrape: a, target: 'h:1', scheme: ftp}",
+		"path":                    "- {scrape: a, target: 'h:1', metrics_path: metrics}",
+		"interval":                "- {scrape: a, target: 'h:1', collection_interval: soon}",
+		"token over http":         "- {scrape: a, target: 'h:1', authorization: {credentials_file: /t}}",
+		"missing ca":              "- {scrape: a, target: 'h:1', scheme: https, tls_config: {ca_file: /nonexistent}}",
+		"rules":                   "- {scrape: a, target: 'h:1', metric_relabel_configs: [{regex: '('}]}",
+		"not a list at all":       "scrape: a",
+		"scrape and target twice": "- {scrape: a, target: 'h:1', metrics_path: /x}\n- {scrape: a, target: 'h:1', metrics_path: /y}",
 	} {
 		_, err := parseConfig(configGetter(map[string]string{"static_targets_file": writeFile(t, "t.yaml", y)}))
 		if err == nil {
@@ -108,5 +109,11 @@ func TestStaticTargetsFileRejects(t *testing.T) {
 	}
 	if _, err := parseConfig(configGetter(map[string]string{"static_targets_file": "/nonexistent"})); err == nil {
 		t.Error("a missing file: accepted")
+	}
+	if _, err := parseConfig(configGetter(map[string]string{"static_targets": "node@h:1/a,node@h:1/b"})); err == nil {
+		t.Error("static_targets with one scrape and host twice: accepted")
+	}
+	if _, err := parseConfig(configGetter(map[string]string{"static_targets": "node@h:1/a,other@h:1/b"})); err != nil {
+		t.Errorf("one host, two scrapes: %v", err)
 	}
 }
