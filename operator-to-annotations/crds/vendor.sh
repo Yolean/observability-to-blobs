@@ -34,7 +34,7 @@ check() {
   # controller-gen writes a version's name either first in its list item
   # or right under the item's first key; nothing deeper is at either indent
   for b in $(bases); do
-    names=$(kubectl kustomize "$b" | sed -n 's/^\(  - \|    \)name: //p' | sort -u)
+    names=$(kubectl kustomize "$b" | sed -nE 's/^(  - |    )name: //p' | sort -u)
     [ "$names" = v1 ] || fail "$b serves $(echo "$names" | tr '\n' ' '), want only v1"
   done
   echo "[vendor.sh] $(bases | wc -l) CRDs at $(sed -n 's/^# release: //p' kustomization.yaml), v1 only"

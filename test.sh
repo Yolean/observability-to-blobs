@@ -54,6 +54,9 @@
 # provision that failed partway, which is left as it is.
 set -euo pipefail
 cd "$(dirname "$0")"
+# duckdb 2 prints a banner on stderr when these are set, and tests that want
+# no output from it fail
+unset AI_AGENT CLAUDECODE
 
 CONTEXT=${CONTEXT:-node-agent}
 IMAGE=node-agent:itest
