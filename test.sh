@@ -1208,7 +1208,8 @@ annotation() { # <pod> <key>
   $KUBECTL get "$1" -o go-template="{{ with .metadata.annotations }}{{ with index . \"$2\" }}{{ . }}{{ end }}{{ end }}"
 }
 annotation_is() { [ "$(annotation "$1" "$2")" = "$3" ]; }
-OTA_LOGS=$($KUBECTL -n observability logs deployment/operator-to-annotations)
+# both replicas': either answers the webhook, and one of them reports
+OTA_LOGS=$($KUBECTL -n observability logs -l app=operator-to-annotations --tail=-1)
 logged() { grep -F "$1" <<< "$OTA_LOGS" | grep -qF "$2"; }
 ota_ports() {
   annotation_is "$PODMONITORED" io.opentelemetry.discovery.metrics.9201/enabled true &&
@@ -1250,6 +1251,11 @@ ota_preannotated_info() {
 }
 expect "the webhook skips it at level INFO, naming the pod and the PodMonitor" ota_preannotated_info
 expect "the report: partially translated, scrapeTimeout untranslated, metricRelabelings translated, the pre-annotated pod preannotated" ota_report
+ota_dropped() {
+  local pm='"podMonitor":"default/podmonitored-by-annotation"'
+  logged "$pm" '"condition":"Translated"' && ! logged "$pm" '"pod":'
+}
+expect "a PodMonitor whose relabelings drop the pods: translated, and no pod in its report" ota_dropped
 expect "a ServiceMonitor is logged as not supported" \
   logged "ServiceMonitor is not supported" default/podmonitored
 assert "the main container's metrics, attributed to it" \
@@ -1279,6 +1285,30 @@ assert "main is scraped every 20 s (its endpoint's interval), the worker every 1
               FROM metrics WHERE pod LIKE 'podmonitored-%' AND name = 'up')
    SELECT bool_and(CASE container WHEN 'main' THEN m BETWEEN 19 AND 21 WHEN 'worker' THEN m BETWEEN 14 AND 16 END) AND count(*) = 2
    FROM (SELECT container, median(gap) AS m FROM g WHERE gap IS NOT NULL GROUP BY container)"
+assert "the reports' sums as metrics, from the replica that reports: one pod annotated, one preannotated, none skipped" \
+  "SELECT count(*) = 3 AND bool_and(v = CASE state WHEN 'skipped' THEN 0 ELSE 1 END)
+   FROM (SELECT labels['state'] AS state, arg_max(value, time) AS v FROM metrics
+         WHERE namespace = 'observability' AND name = 'operator_to_annotations_pods' AND labels['state'] IN ('annotated', 'preannotated', 'skipped')
+         GROUP BY state)"
+# The replica that reports goes away: every pod created meanwhile is still
+# annotated, and the other replica reports.
+ota_leader() { $KUBECTL -n observability get lease operator-to-annotations -o jsonpath='{.spec.holderIdentity}' | sed 's/_.*//'; }
+ota_failover() {
+  local old new deadline=$((SECONDS + 60))
+  old=$(ota_leader)
+  [ -n "$old" ] || return 1
+  $KUBECTL -n observability delete pod "$old" --wait=false >/dev/null || return 1
+  while :; do
+    [ "$(webhook_probe)" = default/podmonitored ] || { echo "    a pod admitted unannotated" >&2; return 1; }
+    new=$(ota_leader)
+    if [ -n "$new" ] && [ "$new" != "$old" ] && ! $KUBECTL -n observability get pod "$old" >/dev/null 2>&1 &&
+      $KUBECTL -n observability logs "$new" 2>/dev/null | grep -F '"msg":"report"' | grep -qF '"podMonitor":"default/podmonitored"'; then
+      return 0
+    fi
+    [ $SECONDS -lt $deadline ] || { echo "    no report from another replica than $old in 60 s (leader: $new)" >&2; return 1; }
+  done
+}
+expect "with the reporting replica deleted, the webhook annotates throughout and another replica reports" ota_failover
 
 phase "assert: cluster objects (K8SAGENT.md)"
 assert "the cluster agent's keys hold apiserver lines, and only they do" \

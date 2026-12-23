@@ -6,7 +6,7 @@ kind: Kustomization
 # the CRDs (../crds) and cert-manager, which issues the webhook's serving
 # certificate and injects its CA. Overlays set the image tag. The
 # namespace is observability, as for the agents; another one must also be
-# patched into the ClusterRoleBinding's subject, the webhook's
+# patched into the subjects of both role bindings, the webhook's
 # clientConfig.service and namespaceSelector, the Certificate's dnsNames
 # and the webhook's cert-manager.io/inject-ca-from annotation.
 namespace: observability

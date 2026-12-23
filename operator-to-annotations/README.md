@@ -173,7 +173,9 @@ it creates the pod's sandbox, so a PodMonitor applies to pods created
 after it. The **failure policy is `Ignore`**: a webhook that is down, or
 not yet up, never blocks pod creation, and the pods created meanwhile are
 not annotated until they are recreated. The report (below) lists such
-pods.
+pods. So `controller/` runs **two replicas**, on two nodes when there are,
+with a PodDisruptionBudget; each finishes the requests it gets for 5 s
+after its deletion. Both answer the webhook, and one, by a Lease, reports.
 
 **Apply a PodMonitor before the workloads it selects**, or recreate their
 pods once after it. In one `kubectl apply -k` a Deployment is applied
@@ -286,8 +288,10 @@ the API server drops anything else. **TODO**, one of:
 `WATCH_NAMESPACES` (comma-separated) limits the PodMonitors and
 ServiceMonitors that count to those namespaces; empty is all. Pods are
 watched in every namespace, since a PodMonitor can select across them.
-One replica: a second would log every report twice.
+Any number of replicas works, one included; only the one that holds the
+Lease `operator-to-annotations` logs reports and exposes their sums, and
+the one that takes over logs every report again.
 
-RBAC: list and watch on pods, PodMonitors and ServiceMonitors; nothing
-else, and nothing on Secrets (the serving certificate is a mounted
-volume).
+RBAC: list and watch on pods, PodMonitors and ServiceMonitors; in its own
+namespace, its Lease and the Events on it. Nothing else, and nothing on
+Secrets (the serving certificate is a mounted volume).

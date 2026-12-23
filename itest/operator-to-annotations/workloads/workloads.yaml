@@ -70,6 +70,22 @@ spec:
     # not translated: a warning, and the rest of the endpoint is
     scrapeTimeout: 5s
 ---
+# Selects the same pods, and its relabelings drop them, for want of an
+# annotation: it adds nothing to them, and its report has none of them
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: podmonitored-by-annotation
+spec:
+  selector:
+    matchLabels:
+      app: podmonitored
+  podMetricsEndpoints:
+  - relabelings:
+    - sourceLabels: [__meta_kubernetes_pod_annotation_example_com_scrape]
+      regex: "true"
+      action: keep
+---
 # Selected by the PodMonitor, but annotated by its author: the webhook
 # leaves it alone and warns
 apiVersion: v1

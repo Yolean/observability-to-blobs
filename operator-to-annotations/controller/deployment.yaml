@@ -3,9 +3,13 @@ kind: Deployment
 metadata:
   name: operator-to-annotations
 spec:
-  # one: every replica logs every report; the webhook's failure policy is
-  # Ignore, so a rollout's gap admits pods unannotated (../README.md)
-  replicas: 1
+  # The webhook's failure policy is Ignore, so a pod created while no
+  # replica answers is not annotated (../README.md). One of them reports.
+  replicas: 2
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: operator-to-annotations
@@ -18,6 +22,13 @@ spec:
         io.opentelemetry.discovery.metrics.8080/enabled: "true"
     spec:
       serviceAccountName: operator-to-annotations
+      topologySpreadConstraints:
+      - topologyKey: kubernetes.io/hostname
+        maxSkew: 1
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: operator-to-annotations
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -43,6 +54,11 @@ spec:
           httpGet: {path: /readyz, port: probes}
         livenessProbe:
           httpGet: {path: /healthz, port: probes}
+        # the API server may still pick this pod after its deletion
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
@@ -62,6 +78,16 @@ spec:
       - name: tls
         secret:
           secretName: operator-to-annotations-tls
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: operator-to-annotations
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: operator-to-annotations
 ---
 apiVersion: v1
 kind: Service
