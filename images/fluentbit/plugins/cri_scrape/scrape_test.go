@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -126,6 +128,65 @@ func TestLargeScrapeLinesStayReadable(t *testing.T) {
 	st.enqueueScrape(s)
 	if st.queued != len(groups) || st.dropped != 0 {
 		t.Fatalf("queued %d dropped %d, want %d records", st.queued, st.dropped, len(groups))
+	}
+}
+
+// Control characters are what JSON escaping makes longest, six bytes each.
+func TestLinesOfControlCharactersStayReadable(t *testing.T) {
+	s := scrape{Time: time.Now(), Scrape: "pod", Namespace: "ns", Pod: "p", PodUID: "u"}
+	for i := range 7500 {
+		s.Samples = append(s.Samples, sample{Name: "m", Type: "gauge", Value: 1,
+			Labels: map[string]string{"i": strconv.Itoa(i), "v": strings.Repeat("\x01", 1000)}})
+	}
+	st := &pluginState{cluster: "c", node: "n"}
+	for _, g := range splitSamples(s.Samples, maxLineBytes) {
+		b, err := json.Marshal(st.scrapeRecord(s, g))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > 16<<20 {
+			t.Fatalf("a line of %d bytes", len(b))
+		}
+	}
+}
+
+// A series that no line can hold is a failed scrape, like a body over
+// body_size_limit, unless metric_relabel_configs drop it.
+func TestSeriesOverALineFailsTheScrape(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "ok 1\nhuge{v=\"%s\"} 1\n", strings.Repeat("\x01", maxLineBytes))
+	}))
+	t.Cleanup(srv.Close)
+	host, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	p, _ := strconv.Atoi(port)
+	tg := target{key: "test", scheme: "http", host: host, port: p, path: "/metrics"}
+	var got []scrape
+	sc := newScraper(time.Minute, 10*time.Second, 8<<20, func(s scrape) { got = append(got, s) })
+	if err := sc.scrapeOnce(context.Background(), tg, "pod", time.Now()); err == nil {
+		t.Error("accepted")
+	}
+	var err error
+	if tg.relabel, err = parseRelabel(rules(t, `
+metric_relabel_configs:
+- source_labels: [__name__]
+  regex: huge
+  action: drop
+`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.scrapeOnce(context.Background(), tg, "pod", time.Now()); err != nil {
+		t.Errorf("with the series dropped: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("emitted %d scrapes, want 2", len(got))
+	}
+	for i, want := range []struct {
+		up float64
+		n  int
+	}{{0, 4}, {1, 5}} { // up, three scrape_ series, and ok
+		if up, _ := upOf(got[i]); up != want.up || len(got[i].Samples) != want.n {
+			t.Errorf("scrape %d: up %v with %d samples, want %v with %d", i, up, len(got[i].Samples), want.up, want.n)
+		}
 	}
 }
 

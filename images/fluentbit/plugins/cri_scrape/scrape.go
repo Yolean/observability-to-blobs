@@ -195,7 +195,13 @@ func (s *scraper) scrapeOnce(parent context.Context, t target, scrapePath string
 		rows = appendFamily(rows, families[n])
 	}
 	scraped = len(rows)
-	out.Samples = relabelSamples(rows, t.relabel)
+	kept := relabelSamples(rows, t.relabel)
+	for _, r := range kept {
+		if n := sampleBytes(r); n > maxLineBytes {
+			return fmt.Errorf("a series of %d bytes, more than a line may hold (%d)", n, maxLineBytes)
+		}
+	}
+	out.Samples = kept
 	up = 1
 	return nil
 }

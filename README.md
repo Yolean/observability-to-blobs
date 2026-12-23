@@ -339,9 +339,9 @@ Prometheus scrape config, `scheme`, `metrics_path`, `honor_labels`,
 An error in the file stops the agent at start, unlike one in a pod's
 annotations, and so do two static targets with the same `scrape` and
 `target`: the rows carry no path, so their `up` would be one series (the
-kubelet's paths are `kubelet-cadvisor` and `kubelet`). The rows carry no pod: their namespace is `_node` in the tiers,
-and with `honor_labels` the samples' own namespace, pod and container are the
-series'.
+kubelet's paths are `kubelet-cadvisor` and `kubelet`). The rows carry no pod:
+their namespace is `_node` in the tiers, and with `honor_labels` the samples'
+own namespace, pod and container are the series'.
 
 ## Layout
 
