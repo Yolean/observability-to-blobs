@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -57,5 +58,89 @@ func TestScrapeCancelledByParentEmitsNothing(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("emitted %+v after the parent was cancelled", got)
+	}
+}
+
+// A scrape too large for one line is several, with every sample once and in
+// order; the compactor's read_json refuses a line over 16 MiB.
+func TestSplitSamples(t *testing.T) {
+	var all []sample
+	for i := range 1000 {
+		all = append(all, sample{Name: "m" + strconv.Itoa(i), Type: "gauge", Labels: map[string]string{"pod": "p"}, Value: float64(i)})
+	}
+	limit := 10 * sampleBytes(all[999])
+	groups := splitSamples(all, limit)
+	if len(groups) < 100 || len(groups) > 101 {
+		t.Fatalf("%d groups, want about 100", len(groups))
+	}
+	n := 0
+	for _, g := range groups {
+		size := 0
+		for _, s := range g {
+			if s.Name != all[n].Name {
+				t.Fatalf("sample %d is %s, want %s", n, s.Name, all[n].Name)
+			}
+			size += sampleBytes(s)
+			n++
+		}
+		if size > limit {
+			t.Fatalf("a group of %d bytes, the limit is %d", size, limit)
+		}
+	}
+	if n != len(all) {
+		t.Fatalf("%d samples in the groups, want %d", n, len(all))
+	}
+	if g := splitSamples(all[:3], 1); len(g) != 3 {
+		t.Fatalf("a sample over the limit is a group of its own: %d groups", len(g))
+	}
+	if g := splitSamples(all, maxLineBytes); len(g) != 1 {
+		t.Fatalf("%d groups for an ordinary scrape", len(g))
+	}
+	if g := splitSamples(nil, maxLineBytes); len(g) != 1 || len(g[0]) != 0 {
+		t.Fatalf("no samples: %v", g)
+	}
+}
+
+// 200k samples, more than one line may hold, leave as lines whose JSON is
+// under the reader's limit even with every label value escaped.
+func TestLargeScrapeLinesStayReadable(t *testing.T) {
+	s := scrape{Time: time.Now(), Scrape: "pod", Namespace: "monitoring", Pod: "ksm", PodUID: "u", Container: "ksm"}
+	for i := range 200000 {
+		s.Samples = append(s.Samples, sample{Name: "kube_pod_labels", Type: "gauge", Value: 1,
+			Labels: map[string]string{"pod": strconv.Itoa(i), "quoted": `""""""""""""""""""""""""""""""""""""""""`}})
+	}
+	st := &pluginState{cluster: "c", node: "n", queueMax: 1000}
+	groups := splitSamples(s.Samples, maxLineBytes)
+	if len(groups) < 2 {
+		t.Fatal("not split")
+	}
+	for _, g := range groups {
+		b, err := json.Marshal(st.scrapeRecord(s, g))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > 16<<20 {
+			t.Fatalf("a line of %d bytes", len(b))
+		}
+	}
+	st.enqueueScrape(s)
+	if st.queued != len(groups) || st.dropped != 0 {
+		t.Fatalf("queued %d dropped %d, want %d records", st.queued, st.dropped, len(groups))
+	}
+}
+
+// A target that is no pod's writes no identity, not empty strings: an empty
+// namespace would be a partition of its own in the daily tier.
+func TestScrapeRecordWithoutPod(t *testing.T) {
+	st := &pluginState{cluster: "c", node: "n"}
+	rec := st.scrapeRecord(scrape{Time: time.Now(), Scrape: "kubelet", Instance: "10.0.0.1:10250"}, nil)
+	for _, k := range []string{"namespace", "pod", "pod_uid", "container", "restart"} {
+		if v, ok := rec[k]; ok {
+			t.Errorf("%s = %q, want it absent", k, v)
+		}
+	}
+	rec = st.scrapeRecord(scrape{Time: time.Now(), Scrape: "pod", Namespace: "ns", Pod: "p", PodUID: "u"}, nil)
+	if v, ok := rec["container"]; !ok || v != "" {
+		t.Errorf("a pod target's undeclared port: container %q (present %v), want \"\"", v, ok)
 	}
 }

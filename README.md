@@ -29,7 +29,8 @@ Every line is one event with a `table` field:
   filtered) with namespace, pod, `pod_uid`, container and the container's
   restart count from the log path; plus the node's kubelet, containerd and
   kernel journal entries with `unit` and `priority`.
-- **metrics**: one line per Prometheus scrape of every pod on the node that
+- **metrics**: one line per Prometheus scrape (a scrape over about 4 MB is
+  several lines, with the same time and identity) of every pod on the node that
   opts in via `prometheus.io/*` annotations or the OpenTelemetry port-scoped
   hints (multi-container pods opt in per port; "Scrape annotations"
   below), plus node_exporter and the

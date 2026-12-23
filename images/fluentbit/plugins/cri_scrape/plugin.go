@@ -282,12 +282,53 @@ func (st *pluginState) discoveryLoop(ctx context.Context, disc *criDiscoverer, s
 	}
 }
 
-// enqueueScrape encodes one scrape as one record: the target's identity
-// and a samples array. Encoding happens on the scrape goroutine so the
-// collector callback only concatenates.
+// maxLineBytes bounds the samples of one record, by sampleBytes' estimate of
+// their JSON: the compactor's read_json refuses a line over 16 MiB, and fails
+// the whole hour with it. Escaping can at most double the estimate's text.
+const maxLineBytes = 4 << 20
+
+// sampleBytes estimates a sample's size as JSON in the blob.
+func sampleBytes(s sample) int {
+	n := 64 + len(s.Name) + len(s.Type)
+	for k, v := range s.Labels {
+		n += 6 + len(k) + len(v)
+	}
+	return n
+}
+
+// splitSamples cuts samples into consecutive groups of at most limit
+// estimated bytes, one sample at least: one group for all but the largest
+// targets, and one for a scrape with no samples.
+func splitSamples(samples []sample, limit int) [][]sample {
+	var groups [][]sample
+	start, size := 0, 0
+	for i, s := range samples {
+		n := sampleBytes(s)
+		if i > start && size+n > limit {
+			groups = append(groups, samples[start:i])
+			start, size = i, 0
+		}
+		size += n
+	}
+	return append(groups, samples[start:])
+}
+
+// enqueueScrape encodes one scrape as one record, or as several with the
+// same time and identity when its samples outgrow maxLineBytes: the
+// target's identity and a samples array. Encoding happens on the scrape
+// goroutine so the collector callback only concatenates.
 func (st *pluginState) enqueueScrape(s scrape) {
-	samples := make([]map[string]interface{}, 0, len(s.Samples))
-	for _, r := range s.Samples {
+	groups := splitSamples(s.Samples, maxLineBytes)
+	recs := make([]map[string]interface{}, 0, len(groups))
+	for _, g := range groups {
+		recs = append(recs, st.scrapeRecord(s, g))
+	}
+	st.enqueue(s.Time, recs)
+}
+
+func (st *pluginState) scrapeRecord(s scrape, group []sample) map[string]interface{} {
+	samples := make([]map[string]interface{}, 0, len(group))
+	for _, r := range group {
 		samples = append(samples, map[string]interface{}{
 			"name":   r.Name,
 			"type":   r.Type,
@@ -296,17 +337,22 @@ func (st *pluginState) enqueueScrape(s scrape) {
 		})
 	}
 	rec := map[string]interface{}{
-		"table":     "metrics",
-		"time":      s.Time.UTC().Format(timeFormat),
-		"cluster":   st.cluster,
-		"node":      st.node,
-		"scrape":    s.Scrape,
-		"instance":  s.Instance,
-		"namespace": s.Namespace,
-		"pod":       s.Pod,
-		"pod_uid":   s.PodUID,
-		"container": s.Container,
-		"samples":   samples,
+		"table":    "metrics",
+		"time":     s.Time.UTC().Format(timeFormat),
+		"cluster":  st.cluster,
+		"node":     st.node,
+		"scrape":   s.Scrape,
+		"instance": s.Instance,
+		"samples":  samples,
+	}
+	// absent for a target that is no pod's (the kubelet): the compactor
+	// gives such a row the pseudo-namespace _node
+	setString(rec, "namespace", s.Namespace)
+	setString(rec, "pod", s.Pod)
+	setString(rec, "pod_uid", s.PodUID)
+	if s.Namespace != "" {
+		// "" for a port that no running container declares
+		rec["container"] = s.Container
 	}
 	if s.Restart != nil {
 		rec["restart"] = *s.Restart
@@ -317,7 +363,7 @@ func (st *pluginState) enqueueScrape(s scrape) {
 	for k, v := range s.Workload.fields() {
 		rec[k] = v
 	}
-	st.enqueue(s.Time, []map[string]interface{}{rec})
+	return rec
 }
 
 // enqueuePodindex encodes podindex rows. Fields not applicable to a kind
