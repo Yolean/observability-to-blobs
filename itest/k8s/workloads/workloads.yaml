@@ -210,3 +210,29 @@ spec:
   - name: app
     image: busybox:1.37
     command: ["/bin/sh", "-c", "echo \"restarter says hello\"; sleep 20; echo \"restarter exiting\"; exit 1"]
+---
+# A target whose samples outgrow one raw line (cri_scrape's maxLineBytes):
+# 12000 series with a label of 350 characters, scraped rarely
+apiVersion: v1
+kind: Pod
+metadata:
+  name: metrics-large
+  labels:
+    app: metrics-large
+  annotations:
+    io.opentelemetry.discovery.metrics.9105/enabled: "true"
+    io.opentelemetry.discovery.metrics.9105/config: |
+      collection_interval: 2m
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: large
+    image: busybox:1.37
+    command: ["/bin/sh", "-c"]
+    args:
+    - |
+      mkdir -p /www && awk 'BEGIN { pad = sprintf("%0350d", 0); print "# TYPE large_series gauge"
+        for (i = 0; i < 12000; i++) printf "large_series{i=\"%d\",pad=\"%s\"} %d\n", i, pad, i }' > /www/metrics
+      exec httpd -f -p 9105 -h /www
+    ports:
+    - containerPort: 9105

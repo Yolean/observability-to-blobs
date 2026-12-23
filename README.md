@@ -71,6 +71,16 @@ proves it with a 100 s outage. The buffer is bounded at about 8G per node
 (`agent/fluent-bit.yaml`); an outage that outgrows it drops the oldest
 input chunks.
 
+**A node that goes away for good** takes that buffer with it, so what counts
+is what the agent uploads as it stops. A `preStop` sleep of 5 s has it read
+what its node's pods just wrote, then it uploads everything it has. Three
+things are lost: data that could not be uploaded because the bucket was out
+of reach, a node that dies without a shutdown (its last `UPLOAD_TIMEOUT`,
+30 s), and what other pods write after the agent stopped. For the last, give the
+agent a PriorityClass of `system-cluster-critical` or above: the kubelet's
+graceful node shutdown ends those pods after the others. The `sleep` action
+needs Kubernetes 1.30.
+
 The cluster agent (exploration, [K8SAGENT.md](K8SAGENT.md)) is the one
 producer that does talk to the API server: one replica per cluster that
 ships a fourth table, `apiserver`, with every object and Event under the
@@ -315,7 +325,8 @@ It gives the agent a ServiceAccount that may get `nodes/metrics` and nothing
 else, with a token that only the kubelet is sent. The agent still never talks
 to the API server. `agent/kubelet/targets.yaml` keeps a short list of metrics,
 the node's pressure (PSI) from the root cgroup among them; an overlay replaces
-the file (`configMapGenerator`, `behavior: merge`) to keep others.
+the file to keep others (`configMapGenerator` `node-agent-static-targets`,
+with `namespace: observability` and `behavior: merge`).
 
 The file is `static_targets_file` (env `STATIC_TARGETS_FILE`), a list of
 endpoints on the node: `scrape` (the rows' scrape path) and `target`
