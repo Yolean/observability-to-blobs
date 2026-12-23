@@ -65,6 +65,10 @@ spec:
           value: 1h
         - name: JOURNAL_PATH
           value: /var/log/journal
+        - name: SCRAPE_INTERVAL
+          value: 15s
+        - name: SCRAPE_BODY_SIZE_LIMIT
+          value: "8388608"
         # cri_scrape's static targets; an overlay may add the host agent
         # as host@$(NODE_IP):2023/metrics, NODE_IP being set above
         - name: STATIC_TARGETS
