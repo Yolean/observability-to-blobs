@@ -305,7 +305,10 @@ func (st *pluginState) discoveryLoop(ctx context.Context, disc *criDiscoverer, s
 
 // maxLineBytes bounds the samples of one record, by sampleBytes' estimate of
 // their JSON: the compactor's read_json refuses a line over 16 MiB, and fails
-// the whole hour with it. Escaping can at most double the estimate's text.
+// the whole hour with it. Escaping grows the estimate's text: a non-ASCII
+// character written as \u escapes takes up to three times its bytes and a
+// control character six, so only labels of control characters alone could
+// take a line of 4 MiB estimated past 16 MiB.
 const maxLineBytes = 4 << 20
 
 // sampleBytes estimates a sample's size as JSON in the blob.
