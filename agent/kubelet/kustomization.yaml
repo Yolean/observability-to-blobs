@@ -7,14 +7,14 @@ kind: Component
 # kubelet"). The kubelet authorizes the agent's ServiceAccount token, so the
 # pod gets one, in the agent's container only and allowed nodes/metrics alone.
 # An overlay replaces targets.yaml (configMapGenerator behavior: merge) for
-# other metrics.
-namespace: observability
-
+# other metrics. No namespace: here, a component's applies to everything in the
+# overlay that includes it.
 resources:
 - rbac.yaml
 
 configMapGenerator:
 - name: node-agent-static-targets
+  namespace: observability
   files:
   - targets.yaml
 
@@ -24,6 +24,7 @@ patches:
     kind: DaemonSet
     metadata:
       name: node-agent
+      namespace: observability
     spec:
       template:
         spec:
