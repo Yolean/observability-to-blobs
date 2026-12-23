@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -70,6 +71,10 @@ func main() {
 		Metrics:                metricsserver.Options{BindAddress: ":8080"},
 		HealthProbeBindAddress: ":8081",
 		WebhookServer:          webhook.NewServer(webhook.Options{Port: 9443, CertDir: certDir}),
+		// one replica reports; every one answers the webhook
+		LeaderElection:                true,
+		LeaderElectionID:              "operator-to-annotations",
+		LeaderElectionReleaseOnCancel: true,
 	})
 	if err != nil {
 		fatal(log, "manager", err)
@@ -80,10 +85,12 @@ func main() {
 		decoder:  admission.NewDecoder(scheme),
 		log:      log.With("component", "webhook"),
 	}})
+	reports := newReporter(mgr.GetCache(), log.With("component", "report"))
+	metrics.Registry.MustRegister(reports)
 	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&monitoringv1.PodMonitor{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(monitorsOf(mgr.GetCache(), log))).
-		Complete(newReporter(mgr.GetCache(), log.With("component", "report"))); err != nil {
+		Complete(reports); err != nil {
 		fatal(log, "PodMonitor controller", err)
 	}
 	pmKind := schema.GroupKind{Group: monitoringv1.SchemeGroupVersion.Group, Kind: monitoringv1.PodMonitorsKind}
@@ -107,29 +114,48 @@ func main() {
 		fatal(log, "readyz", err)
 	}
 	// Ready only once the PodMonitors are in the cache: a pod admitted
-	// before would be admitted unannotated.
-	var synced atomic.Bool
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		if mgr.GetCache().WaitForCacheSync(ctx) {
-			synced.Store(true)
-		}
-		<-ctx.Done()
-		return nil
-	})); err != nil {
+	// before would be admitted unannotated. The controllers start their
+	// informers when elected, so the webhook's is asked for here.
+	ctx := ctrl.SetupSignalHandler()
+	if _, err := mgr.GetCache().GetInformer(ctx, &monitoringv1.PodMonitor{}); err != nil {
+		fatal(log, "PodMonitor informer", err)
+	}
+	synced := &cacheSync{cache: mgr.GetCache()}
+	if err := mgr.Add(synced); err != nil {
 		fatal(log, "cache sync", err)
 	}
-	if err := mgr.AddReadyzCheck("cache", func(*http.Request) error {
-		if !synced.Load() {
-			return errors.New("cache not synced")
-		}
-		return nil
-	}); err != nil {
+	if err := mgr.AddReadyzCheck("cache", synced.check); err != nil {
 		fatal(log, "readyz", err)
 	}
 	log.Info("starting", "watchNamespaces", os.Getenv("WATCH_NAMESPACES"))
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		fatal(log, "manager", err)
 	}
+}
+
+// cacheSync is ready when the informers asked for before the start have
+// synced, on a replica that is not the leader too: a manager.RunnableFunc
+// would not run there.
+type cacheSync struct {
+	cache cache.Cache
+	done  atomic.Bool
+}
+
+var _ manager.LeaderElectionRunnable = &cacheSync{}
+
+func (*cacheSync) NeedLeaderElection() bool { return false }
+
+func (c *cacheSync) Start(ctx context.Context) error {
+	c.done.Store(c.cache.WaitForCacheSync(ctx))
+	<-ctx.Done()
+	return nil
+}
+
+func (c *cacheSync) check(*http.Request) error {
+	if !c.done.Load() {
+		return errors.New("cache not synced")
+	}
+	return nil
 }
 
 func fatal(log *slog.Logger, what string, err error) {

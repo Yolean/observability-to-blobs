@@ -29,7 +29,8 @@ Every line is one event with a `table` field:
   filtered) with namespace, pod, `pod_uid`, container and the container's
   restart count from the log path; plus the node's kubelet, containerd and
   kernel journal entries with `unit` and `priority`.
-- **metrics**: one line per Prometheus scrape of every pod on the node that
+- **metrics**: one line per Prometheus scrape (a scrape over about 4 MB is
+  several lines, with the same time and identity) of every pod on the node that
   opts in via `prometheus.io/*` annotations or the OpenTelemetry port-scoped
   hints (multi-container pods opt in per port; "Scrape annotations"
   below), plus node_exporter and the
@@ -70,6 +71,16 @@ proves it with a 100 s outage. The buffer is bounded at about 8G per node
 (`agent/fluent-bit.yaml`); an outage that outgrows it drops the oldest
 input chunks.
 
+**A node that goes away for good** takes that buffer with it, so what counts
+is what the agent uploads as it stops. A `preStop` sleep of 5 s has it read
+what its node's pods just wrote, then it uploads everything it has. Three
+things are lost: data that could not be uploaded because the bucket was out
+of reach, a node that dies without a shutdown (its last `UPLOAD_TIMEOUT`,
+30 s), and what other pods write after the agent stopped. For the last, give the
+agent a PriorityClass of `system-cluster-critical` or above: the kubelet's
+graceful node shutdown ends those pods after the others. The `sleep` action
+needs Kubernetes 1.30.
+
 The cluster agent (exploration, [K8SAGENT.md](K8SAGENT.md)) is the one
 producer that does talk to the API server: one replica per cluster that
 ships a fourth table, `apiserver`, with every object and Event under the
@@ -89,8 +100,8 @@ and never from the Kubernetes API. Both conventions share these rules:
 - Every target is attributed to the container that declares its port. A
   port that no running container declares is still scraped, with
   container `""`.
-- Every target is scraped every 15 s with a 10 s timeout, the agent's
-  `scrape_interval` and `scrape_timeout` (`agent/fluent-bit.yaml`), unless
+- Every target is scraped every 15 s (the agent's env `SCRAPE_INTERVAL`)
+  with a 10 s timeout (`scrape_timeout`, `agent/fluent-bit.yaml`), unless
   a `collection_interval` below says otherwise.
 - A boolean is true when it is `true`, `1` or `yes`, in any case, and
   false otherwise.
@@ -296,6 +307,41 @@ By design, and so permanently:
 Not built: a scrape timeout or TLS settings per target, in either form;
 and in the OpenTelemetry form a `scheme` (it is always `http`), auth, URL
 parameters and target relabeling (`relabel_configs`).
+
+### The kubelet
+
+No pod's annotations describe the kubelet, which serves the containers' CPU
+and memory (`/metrics/cadvisor`) and the volumes' usage (`/metrics`). The
+component `agent/kubelet` has every agent scrape its own node's:
+
+```yaml
+resources:
+- https://github.com/Yolean/observability-to-blobs/agent?ref=<ref>
+components:
+- https://github.com/Yolean/observability-to-blobs/agent/kubelet?ref=<ref>
+```
+
+It gives the agent a ServiceAccount that may get `nodes/metrics` and nothing
+else, with a token that only the kubelet is sent. The agent still never talks
+to the API server. `agent/kubelet/targets.yaml` keeps a short list of metrics,
+the node's pressure (PSI) from the root cgroup among them; an overlay replaces
+the file to keep others, with a patch of the ConfigMap
+`node-agent-static-targets`: a `configMapGenerator` cannot merge into it,
+since kustomize runs an overlay's generators before its components.
+
+The file is `static_targets_file` (env `STATIC_TARGETS_FILE`), a list of
+endpoints on the node: `scrape` (the rows' scrape path) and `target`
+(`host:port`, where `${NODE_IP}` is the node's address), and, named as in a
+Prometheus scrape config, `scheme`, `metrics_path`, `honor_labels`,
+`authorization.credentials_file` (with `https` only, read at every scrape),
+`tls_config.ca_file` and `.insecure_skip_verify` and
+`metric_relabel_configs`; `collection_interval` is as in the annotations.
+An error in the file stops the agent at start, unlike one in a pod's
+annotations, and so do two static targets with the same `scrape` and
+`target`: the rows carry no path, so their `up` would be one series (the
+kubelet's paths are `kubelet-cadvisor` and `kubelet`). The rows carry no pod:
+their namespace is `_node` in the tiers, and with `honor_labels` the samples'
+own namespace, pod and container are the series'.
 
 ## Layout
 

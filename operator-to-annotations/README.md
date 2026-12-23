@@ -145,6 +145,16 @@ name if there is one, and a `keep` on it can drop every series.
 - **A port two endpoints resolve to** keeps the first, PodMonitors in
   namespace/name order and endpoints in theirs, with a warning when their
   settings differ.
+- **`relabelings` that filter** decide which ports are annotated, as they
+  decide which targets the operator's Prometheus keeps. The rules run
+  when the pod is admitted, on the labels known then: `namespace`,
+  `container`, and Prometheus's `__meta_kubernetes_*` for the namespace's
+  name, the pod's labels and annotations, its controller's kind and name,
+  and the container and its port. So a PodMonitor that selects every pod
+  and keeps those with an annotation annotates only those, and the report
+  leaves out the pods it drops, as it does pods that `selector` leaves
+  out. A `keep` or `drop` on any other label (the pod's name, node, phase
+  or address, the `job`) is not applied: the pod is annotated.
 - **Fields it cannot translate** are warned about, and the rest is
   translated (below).
 - **A marker**, `observability-to-blobs/podmonitors: <namespace>/<name>,…`,
@@ -163,7 +173,9 @@ it creates the pod's sandbox, so a PodMonitor applies to pods created
 after it. The **failure policy is `Ignore`**: a webhook that is down, or
 not yet up, never blocks pod creation, and the pods created meanwhile are
 not annotated until they are recreated. The report (below) lists such
-pods.
+pods. So `controller/` runs **two replicas**, on two nodes when there are,
+with a PodDisruptionBudget; each finishes the requests it gets for 5 s
+after its deletion. Both answer the webhook, and one, by a Lease, reports.
 
 **Apply a PodMonitor before the workloads it selects**, or recreate their
 pods once after it. In one `kubectl apply -k` a Deployment is applied
@@ -197,7 +209,7 @@ exist so that manifests apply; rules are a separate concern
 ### Not translated
 
 The annotations carry a port, a path, an interval, `honorLabels` and the
-metric relabelings. Everything else is warned about and left out;
+metric relabelings, for the ports that `relabelings` keep. Everything else is warned about and left out;
 `scheme: http`, `filterRunning: true`, `followRedirects: true` and
 `enableHttp2` are what the agent does anyway, and are not.
 
@@ -206,7 +218,8 @@ metric relabelings. Everything else is warned about and left out;
 | `scheme: https`, `tlsConfig`, `authorization`, `basicAuth`, `oauth2`, `bearerTokenSecret`, proxy settings | the agent scrapes plain http with no credentials (root README, "What the annotations cannot do"); the target is annotated and fails its scrape, `up` 0 |
 | `scrapeTimeout` | the agent has one timeout for every target |
 | `params` | no URL parameters in the annotations |
-| `relabelings`, `honorTimestamps`, `trackTimestampsStaleness` | the target is the pod's address and port, and its identity is in each row's columns, so there are no target labels to relabel; a sample's own timestamp is not kept, each row has the scrape's time |
+| `relabelings` that do more than filter on labels known at admission (above) | the target is the pod's address and port, and its identity is in each row's columns, so there are no target labels to relabel; listed for an endpoint with any such rule, whose other filters still apply |
+| `honorTimestamps`, `trackTimestampsStaleness` | a sample's own timestamp is not kept, each row has the scrape's time |
 | spec `sampleLimit`, `targetLimit`, label limits, `bodySizeLimit`, `keepDroppedTargets`, scrape protocols, native histogram settings, `scrapeClass` | settings of a Prometheus server, not of a scrape target |
 
 `jobLabel`, `podTargetLabels` and `attachMetadata` are not counted as
@@ -245,7 +258,19 @@ PodMonitor is not translated in full or has skipped or stale pods:
   of the pod; another PodMonitor took the ports; not annotated at
   admission (created before the webhook, or while it was down).
 
-The report is not written anywhere else yet. The PodMonitor's `status`
+The controller's own metrics, on port 8080, which its pod template asks
+the agent to scrape, have the reports' sums:
+
+- `operator_to_annotations_pods{state}`: `annotated`, `stale`,
+  `preannotated` and `skipped`, over all PodMonitors; a pod that two
+  select counts for each. `skipped` above 0 for longer than a rollout is
+  what to alert on: those pods are not scraped until they are recreated.
+- `operator_to_annotations_podmonitors{condition}`.
+
+They have no labels for the PodMonitor or the pod; the log has those.
+Nothing is exposed before the first report.
+
+The reports are not written anywhere else yet. The PodMonitor's `status`
 would be the natural place, but the v1 CRD's status schema holds only
 `bindings` to a Prometheus-like workload with an `Accepted` condition, and
 the API server drops anything else. **TODO**, one of:
@@ -263,8 +288,10 @@ the API server drops anything else. **TODO**, one of:
 `WATCH_NAMESPACES` (comma-separated) limits the PodMonitors and
 ServiceMonitors that count to those namespaces; empty is all. Pods are
 watched in every namespace, since a PodMonitor can select across them.
-One replica: a second would log every report twice.
+Any number of replicas works, one included; only the one that holds the
+Lease `operator-to-annotations` logs reports and exposes their sums, and
+the one that takes over logs every report again.
 
-RBAC: list and watch on pods, PodMonitors and ServiceMonitors; nothing
-else, and nothing on Secrets (the serving certificate is a mounted
-volume).
+RBAC: list and watch on pods, PodMonitors and ServiceMonitors; in its own
+namespace, its Lease and the Events on it. Nothing else, and nothing on
+Secrets (the serving certificate is a mounted volume).

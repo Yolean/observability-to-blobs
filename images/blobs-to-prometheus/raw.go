@@ -2,8 +2,8 @@ package main
 
 // Decoding of one raw object: zstd JSON lines (compactor/sql/raw.sql is the
 // line contract), of which only table=metrics lines are read. Every
-// metrics line is one scrape: the target's identity and its samples, all
-// at the line's time.
+// metrics line is one scrape, or a part of a large one: the target's
+// identity and samples, all at the line's time.
 
 import (
 	"bufio"
@@ -118,7 +118,7 @@ func decodeObject(body []byte, keep *selectorSet) (*batch, error) {
 func decodeLines(r io.Reader, keep *selectorSet) (*batch, error) {
 	b := newBatch()
 	sc := bufio.NewScanner(r)
-	// a scrape of a large target is one line
+	// an agent up to v0.2.1 wrote a scrape of a large target as one line
 	sc.Buffer(make([]byte, 0, 1<<20), 256<<20)
 	for sc.Scan() {
 		raw := sc.Bytes()

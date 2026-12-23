@@ -5,8 +5,8 @@ metadata:
 ---
 # Pods for the reports of pods admitted while the webhook was down or
 # before it; PodMonitors to translate; ServiceMonitors to say they are
-# not. Nothing is written, and nothing on Secrets: the serving
-# certificate is a mounted volume.
+# not. Nothing on Secrets: the serving certificate is a mounted volume.
+# What it writes is its own Lease, below.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -26,6 +26,36 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
+  name: operator-to-annotations
+subjects:
+- kind: ServiceAccount
+  name: operator-to-annotations
+  namespace: observability
+---
+# Which replica reports: its Lease, and the Events on it
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: operator-to-annotations
+rules:
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [create]
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  resourceNames: [operator-to-annotations]
+  verbs: [get, update]
+- apiGroups: [""]
+  resources: [events]
+  verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: operator-to-annotations
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
   name: operator-to-annotations
 subjects:
 - kind: ServiceAccount

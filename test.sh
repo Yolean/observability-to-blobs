@@ -54,6 +54,9 @@
 # provision that failed partway, which is left as it is.
 set -euo pipefail
 cd "$(dirname "$0")"
+# duckdb 2 prints a banner on stderr when these are set, and tests that want
+# no output from it fail
+unset AI_AGENT CLAUDECODE
 
 CONTEXT=${CONTEXT:-node-agent}
 IMAGE=node-agent:itest
@@ -452,7 +455,7 @@ y-cluster images load --context "$CONTEXT" ./target/images/operator-to-annotatio
 phase "cluster: apply"
 # bare test pods are immutable in most fields; on a reused cluster a changed
 # manifest must recreate them, so apply always starts from absence
-$KUBECTL delete pod metrics-multi metrics-classic metrics-numeric metrics-optout \
+$KUBECTL delete pod metrics-multi metrics-classic metrics-numeric metrics-optout metrics-large \
   --ignore-not-found --grace-period=1 >/dev/null
 # and a Job runs once: delete it so that every run scrapes it
 $KUBECTL delete job owner-job --ignore-not-found >/dev/null
@@ -1175,6 +1178,34 @@ assert "a bare pod's samples and the static targets' carry no workload" \
 assert "healthy targets are scraped about every 15s" \
   "SELECT bool_and(coalesce(n, 0) BETWEEN 3 AND 5) FROM $MINUTES LEFT JOIN (SELECT date_trunc('minute', time) AS m, count(*) AS n FROM metrics WHERE pod = 'metrics-multi' AND container = 'app' AND name = 'up' AND time > $SINCE + INTERVAL 3 MINUTE AND time < $NOW - INTERVAL 2 MINUTE GROUP BY m) USING (m)"
 
+# a scrape over maxLineBytes: several lines, read as the one scrape it is
+assert "a scrape of 12000 long series is whole, each series once" \
+  "SELECT count(*) > 0 AND bool_and(n = 12000 AND d = 12000)
+   FROM (SELECT time, count(*) AS n, count(DISTINCT labels['i']) AS d FROM metrics WHERE pod = 'metrics-large' AND name = 'large_series' GROUP BY time)"
+assert "and its up and scrape_samples_scraped are there once" \
+  "SELECT count(*) > 0 AND bool_and(u = 1 AND s = 1 AND v = 12000)
+   FROM (SELECT time, count(*) FILTER (WHERE name = 'up' AND value = 1) AS u, count(*) FILTER (WHERE name = 'scrape_samples_scraped') AS s,
+                max(value) FILTER (WHERE name = 'scrape_samples_scraped') AS v
+         FROM metrics WHERE pod = 'metrics-large' GROUP BY time)"
+assert "in more than one raw line, none over 8 MiB" \
+  "SELECT count(*) > 0 AND bool_and(n > 1 AND longest < 8388608)
+   FROM (SELECT json->>'time' AS time, count(*) AS n, max(length(json::VARCHAR)) AS longest FROM $RAW_OBJECTS
+         WHERE (json->>'table') = 'metrics' AND (json->>'pod') = 'metrics-large' GROUP BY 1)"
+
+# agent/kubelet: the node's own kubelet, over https with the pod's token
+assert "both of the kubelet's paths are up at every scrape, each its own scrape, and belong to no pod" \
+  "SELECT bool_and(value = 1 AND pod IS NULL) FILTER (WHERE name = 'up')
+     AND count(*) FILTER (WHERE name = 'up' AND scrape = 'kubelet-cadvisor') = count(*) FILTER (WHERE name = 'machine_cpu_cores')
+     AND count(*) FILTER (WHERE name = 'up' AND scrape = 'kubelet') BETWEEN 0.7 * count(*) FILTER (WHERE name = 'machine_cpu_cores') AND 1.3 * count(*) FILTER (WHERE name = 'machine_cpu_cores')
+   FROM metrics WHERE scrape IN ('kubelet-cadvisor', 'kubelet')"
+assert "cAdvisor's container memory and CPU, with the container's own namespace, pod and name" \
+  "SELECT count(DISTINCT name) = 2 AND bool_and(value > 0) FROM metrics
+   WHERE scrape = 'kubelet-cadvisor' AND honor_labels AND name IN ('container_memory_working_set_bytes', 'container_cpu_usage_seconds_total')
+     AND labels['namespace'] = 'default' AND labels['pod'] LIKE 'log-generator-%' AND labels['container'] = 'app'"
+assert "and of the kubelet's series only those that targets.yaml keeps" \
+  "SELECT count(*) > 0 AND bool_and(regexp_matches(name, '^(container_(cpu|memory|network|pressure)_|machine_(cpu_cores|memory_bytes)\$|kubelet_volume_stats_|up\$|scrape_)'))
+   FROM metrics WHERE scrape IN ('kubelet-cadvisor', 'kubelet')"
+
 phase "assert: prometheus-operator CRDs (operator-to-annotations/crds)"
 # a manifest at v1 applies; any other version, or a kind the base leaves
 # out, fails at apply instead of being stored and read by nothing
@@ -1208,7 +1239,8 @@ annotation() { # <pod> <key>
   $KUBECTL get "$1" -o go-template="{{ with .metadata.annotations }}{{ with index . \"$2\" }}{{ . }}{{ end }}{{ end }}"
 }
 annotation_is() { [ "$(annotation "$1" "$2")" = "$3" ]; }
-OTA_LOGS=$($KUBECTL -n observability logs deployment/operator-to-annotations)
+# both replicas': either answers the webhook, and one of them reports
+OTA_LOGS=$($KUBECTL -n observability logs -l app=operator-to-annotations --tail=-1)
 logged() { grep -F "$1" <<< "$OTA_LOGS" | grep -qF "$2"; }
 ota_ports() {
   annotation_is "$PODMONITORED" io.opentelemetry.discovery.metrics.9201/enabled true &&
@@ -1250,6 +1282,11 @@ ota_preannotated_info() {
 }
 expect "the webhook skips it at level INFO, naming the pod and the PodMonitor" ota_preannotated_info
 expect "the report: partially translated, scrapeTimeout untranslated, metricRelabelings translated, the pre-annotated pod preannotated" ota_report
+ota_dropped() {
+  local pm='"podMonitor":"default/podmonitored-by-annotation"'
+  logged "$pm" '"condition":"Translated"' && ! logged "$pm" '"pod":'
+}
+expect "a PodMonitor whose relabelings drop the pods: translated, and no pod in its report" ota_dropped
 expect "a ServiceMonitor is logged as not supported" \
   logged "ServiceMonitor is not supported" default/podmonitored
 assert "the main container's metrics, attributed to it" \
@@ -1279,6 +1316,30 @@ assert "main is scraped every 20 s (its endpoint's interval), the worker every 1
               FROM metrics WHERE pod LIKE 'podmonitored-%' AND name = 'up')
    SELECT bool_and(CASE container WHEN 'main' THEN m BETWEEN 19 AND 21 WHEN 'worker' THEN m BETWEEN 14 AND 16 END) AND count(*) = 2
    FROM (SELECT container, median(gap) AS m FROM g WHERE gap IS NOT NULL GROUP BY container)"
+assert "the reports' sums as metrics, from the replica that reports: one pod annotated, one preannotated, none skipped" \
+  "SELECT count(*) = 3 AND bool_and(v = CASE state WHEN 'skipped' THEN 0 ELSE 1 END)
+   FROM (SELECT labels['state'] AS state, arg_max(value, time) AS v FROM metrics
+         WHERE namespace = 'observability' AND name = 'operator_to_annotations_pods' AND labels['state'] IN ('annotated', 'preannotated', 'skipped')
+         GROUP BY state)"
+# The replica that reports goes away: every pod created meanwhile is still
+# annotated, and the other replica reports.
+ota_leader() { $KUBECTL -n observability get lease operator-to-annotations -o jsonpath='{.spec.holderIdentity}' | sed 's/_.*//'; }
+ota_failover() {
+  local old new deadline=$((SECONDS + 60))
+  old=$(ota_leader)
+  [ -n "$old" ] || return 1
+  $KUBECTL -n observability delete pod "$old" --wait=false >/dev/null || return 1
+  while :; do
+    [ "$(webhook_probe)" = default/podmonitored ] || { echo "    a pod admitted unannotated" >&2; return 1; }
+    new=$(ota_leader)
+    if [ -n "$new" ] && [ "$new" != "$old" ] && ! $KUBECTL -n observability get pod "$old" >/dev/null 2>&1 &&
+      $KUBECTL -n observability logs "$new" 2>/dev/null | grep -F '"msg":"report"' | grep -qF '"podMonitor":"default/podmonitored"'; then
+      return 0
+    fi
+    [ $SECONDS -lt $deadline ] || { echo "    no report from another replica than $old in 60 s (leader: $new)" >&2; return 1; }
+  done
+}
+expect "with the reporting replica deleted, the webhook annotates throughout and another replica reports" ota_failover
 
 phase "assert: cluster objects (K8SAGENT.md)"
 assert "the cluster agent's keys hold apiserver lines, and only they do" \
@@ -2034,6 +2095,23 @@ logs_api "$LOGS_PORT" Running Succeeded
 phase "assert: the logs API ($PUT_CLUSTER: plain tiers, the spool)"
 logs_forward "$PUT_NS" svc/blobs-compactor-logs "$PUT_LOGS_PORT" PUT_LOGS_PORT || fail "no logs API on svc/blobs-compactor-logs in $PUT_NS"
 logs_api "$PUT_LOGS_PORT" Unknown Unknown
+
+# A node that goes away for good: what its pods wrote until the agent's pod
+# was deleted must be in the bucket without the agent coming back for it.
+# Last of the agent's assertions, as others expect one agent throughout.
+phase "assert: the agent stops for good, right after a burst"
+GONE=gone-$(date +%s)
+$KUBECTL exec deploy/log-generator -- sh -c \
+  "p=\$(printf '%0180d' 0); i=0; while [ \$i -lt 30000 ]; do echo \"$GONE \$i \$p\"; i=\$((i + 1)); done > /proc/1/fd/1"
+AGENT_POD=$($KUBECTL -n observability get pod -l app=node-agent -o name)
+$KUBECTL -n observability patch daemonset node-agent --type=merge \
+  -p '{"spec": {"template": {"spec": {"nodeSelector": {"itest-gone": "yes"}}}}}' >/dev/null
+$KUBECTL -n observability wait --for=delete "$AGENT_POD" --timeout=90s >/dev/null || fail "the agent's pod does not stop"
+assert "every one of the 30000 lines, once" \
+  "SELECT count(*) = 30000 AND count(DISTINCT split_part(message, ' ', 2)) = 30000 FROM logs WHERE starts_with(message, '$GONE ')"
+$KUBECTL -n observability patch daemonset node-agent --type=json \
+  -p '[{"op": "remove", "path": "/spec/template/spec/nodeSelector/itest-gone"}]' >/dev/null
+$KUBECTL -n observability rollout status daemonset/node-agent --timeout=180s >/dev/null
 
 # The host agent on the node itself (HOST_MODE.md): tarball, systemd unit,
 # its own bucket. It needs the qemu node; k3s-in-docker has no systemd.

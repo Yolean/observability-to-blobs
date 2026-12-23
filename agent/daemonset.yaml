@@ -28,6 +28,12 @@ spec:
         args:
         - -c
         - /fluent-bit/etc/config/fluent-bit.yaml
+        # Keeps reading before it stops: what it has read is uploaded as it
+        # exits, and the rest is only read if the node stays
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         securityContext:
           # /var/log/pods and the CRI socket are root-only on the node
           runAsUser: 0
@@ -65,6 +71,10 @@ spec:
           value: 1h
         - name: JOURNAL_PATH
           value: /var/log/journal
+        - name: SCRAPE_INTERVAL
+          value: 15s
+        - name: SCRAPE_BODY_SIZE_LIMIT
+          value: "8388608"
         # cri_scrape's static targets; an overlay may add the host agent
         # as host@$(NODE_IP):2023/metrics, NODE_IP being set above
         - name: STATIC_TARGETS

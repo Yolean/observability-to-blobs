@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -54,22 +55,25 @@ type scraper struct {
 
 func newScraper(interval, timeout time.Duration, bodySizeLimit int64, emit func(scrape)) *scraper {
 	return &scraper{
-		client: &http.Client{
-			// Timeouts are per request via context; the transport keeps one
-			// idle connection per target so a healthy pod is not reconnected
-			// on every scrape.
-			Transport: &http.Transport{
-				DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
-				MaxIdleConnsPerHost: 1,
-				MaxConnsPerHost:     1,
-				IdleConnTimeout:     90 * time.Second,
-			},
-		},
+		client:        newClient(timeout, nil),
 		interval:      interval,
 		timeout:       timeout,
 		bodySizeLimit: bodySizeLimit,
 		emit:          emit,
 	}
+}
+
+// newClient is an HTTP client for scrapes. Timeouts are per request via
+// context; the transport keeps one idle connection per target so a healthy
+// pod is not reconnected on every scrape.
+func newClient(timeout time.Duration, tlsConfig *tls.Config) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
+		TLSClientConfig:     tlsConfig,
+		MaxIdleConnsPerHost: 1,
+		MaxConnsPerHost:     1,
+		IdleConnTimeout:     90 * time.Second,
+	}}
 }
 
 // run scrapes one target until ctx is cancelled. The first scrape is offset
@@ -156,7 +160,14 @@ func (s *scraper) scrapeOnce(parent context.Context, t target, scrapePath string
 	}
 	req.Header.Set("Accept", "text/plain;version=0.0.4;q=1,*/*;q=0.1")
 	req.Header.Set("User-Agent", "kubernetes-node-agent-to-blobs/cri_scrape")
-	resp, err := s.client.Do(req)
+	if err := t.authorize(req); err != nil {
+		return err
+	}
+	client := s.client
+	if t.client != nil {
+		client = t.client
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -184,7 +195,13 @@ func (s *scraper) scrapeOnce(parent context.Context, t target, scrapePath string
 		rows = appendFamily(rows, families[n])
 	}
 	scraped = len(rows)
-	out.Samples = relabelSamples(rows, t.relabel)
+	kept := relabelSamples(rows, t.relabel)
+	for _, r := range kept {
+		if n := sampleBytes(r); n > maxLineBytes {
+			return fmt.Errorf("a series of %d bytes, more than a line may hold (%d)", n, maxLineBytes)
+		}
+	}
+	out.Samples = kept
 	up = 1
 	return nil
 }

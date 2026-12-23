@@ -11,6 +11,9 @@ resources:
 - versitygw
 - workloads
 
+components:
+- ../../agent/kubelet
+
 secretGenerator:
 - name: node-agent-s3
   namespace: observability

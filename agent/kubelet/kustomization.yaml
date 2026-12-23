@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization.json
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# The node agent scrapes its own node's kubelet: cAdvisor's container metrics
+# and the volumes' usage, which no pod's annotations describe (README.md, "The
+# kubelet"). The kubelet authorizes the agent's ServiceAccount token, so the
+# pod gets one, in the agent's container only and allowed nodes/metrics alone.
+# An overlay replaces targets.yaml (a patch of the ConfigMap) for other
+# metrics. No namespace: here, a component's applies to everything in the
+# overlay that includes it.
+resources:
+- rbac.yaml
+
+configMapGenerator:
+- name: node-agent-static-targets
+  namespace: observability
+  files:
+  - targets.yaml
+
+patches:
+- patch: |
+    apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: node-agent
+      namespace: observability
+    spec:
+      template:
+        spec:
+          serviceAccountName: node-agent
+          containers:
+          - name: agent
+            env:
+            - name: STATIC_TARGETS_FILE
+              value: /fluent-bit/etc/static-targets/targets.yaml
+            volumeMounts:
+            - name: static-targets
+              mountPath: /fluent-bit/etc/static-targets
+              readOnly: true
+            - name: kubelet-token
+              mountPath: /var/run/secrets/kubelet
+              readOnly: true
+          volumes:
+          - name: static-targets
+            configMap:
+              name: node-agent-static-targets
+          - name: kubelet-token
+            projected:
+              sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600

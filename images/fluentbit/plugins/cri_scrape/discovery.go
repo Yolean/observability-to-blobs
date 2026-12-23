@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -65,6 +66,10 @@ type target struct {
 	// same name where the rows become series (README.md, "honor_labels")
 	honorLabels bool
 	workload    workload // the pod's controllers; none for static targets
+	// a static target's own (static.go): a client with its TLS settings,
+	// nil for the scraper's, and the file its bearer token is read from
+	client          *http.Client
+	credentialsFile string
 }
 
 func (t target) url() string {
